@@ -273,6 +273,7 @@ class GatewayEngine:
         initial_leg: PolicyLeg,
         start_time_monotonic: float,
         validator_hook: Optional[Callable[..., Any]] = None,
+        max_validation_retries: Optional[int] = None,
     ) -> Tuple[
         List[PhysicalAttemptV1],
         Optional[OutputPayloadV1],
@@ -288,6 +289,7 @@ class GatewayEngine:
                 validator_hook=validator_hook, engine_validator_hook=self.validator_hook,
                 monotonic_fn=self._monotonic_fn, time_fn=self._time_fn,
                 sleep_fn=self._sleep_fn, jitter_fn=self._jitter_fn,
+                max_validation_retries=max_validation_retries,
             )
         )
         if last_proj is not None:
@@ -302,6 +304,7 @@ class GatewayEngine:
         initial_leg: PolicyLeg,
         start_time_monotonic: float,
         validator_hook: Optional[Callable[..., Any]] = None,
+        max_validation_retries: Optional[int] = None,
     ) -> Tuple[
         List[PhysicalAttemptV1],
         Optional[OutputPayloadV1],
@@ -317,11 +320,23 @@ class GatewayEngine:
                 validator_hook=validator_hook, engine_validator_hook=self.validator_hook,
                 monotonic_fn=self._monotonic_fn, time_fn=self._time_fn,
                 async_sleep_fn=self._async_sleep_fn, jitter_fn=self._jitter_fn,
+                max_validation_retries=max_validation_retries,
             )
         )
         if last_proj is not None:
             self.last_tool_projection = last_proj
         return attempts, released_output, selected_route, final_val_summary, degradation, last_error
+
+    @staticmethod
+    def _resolve_max_validation_retries(
+        request: LLMRequestV1,
+        max_validation_retries: Optional[int],
+    ) -> int:
+        if max_validation_retries is None:
+            return request.budget.max_validation_retries
+        if isinstance(max_validation_retries, bool) or not isinstance(max_validation_retries, int) or max_validation_retries < 0:
+            raise ValueError("max_validation_retries must be a non-negative integer")
+        return max_validation_retries
 
     def _preflight_request(
         self,
@@ -338,11 +353,14 @@ class GatewayEngine:
         self,
         request: LLMRequestV1,
         validator_hook: Optional[Callable[..., Any]] = None,
+        *,
+        max_validation_retries: Optional[int] = None,
     ) -> LLMResultV1:
         """Synchronous execution of LLMRequestV1 across provider route ladder."""
         start_time_monotonic = self._monotonic_fn()
         start_time_utc = self._time_fn()
         deadline_ms = request.budget.deadline_ms
+        resolved_val_retries = self._resolve_max_validation_retries(request, max_validation_retries)
 
         preflight_err = self._preflight_request(request, validator_hook=validator_hook)
         if preflight_err is not None:
@@ -366,6 +384,7 @@ class GatewayEngine:
             self._run_attempt_loop_sync(
                 request, route_ladder, initial_route, initial_leg, start_time_monotonic,
                 validator_hook=validator_hook,
+                max_validation_retries=resolved_val_retries,
             )
         )
 
@@ -378,11 +397,14 @@ class GatewayEngine:
         self,
         request: LLMRequestV1,
         validator_hook: Optional[Callable[..., Any]] = None,
+        *,
+        max_validation_retries: Optional[int] = None,
     ) -> LLMResultV1:
         """Asynchronous execution of LLMRequestV1 across provider route ladder."""
         start_time_monotonic = self._monotonic_fn()
         start_time_utc = self._time_fn()
         deadline_ms = request.budget.deadline_ms
+        resolved_val_retries = self._resolve_max_validation_retries(request, max_validation_retries)
 
         preflight_err = self._preflight_request(request, validator_hook=validator_hook)
         if preflight_err is not None:
@@ -406,6 +428,7 @@ class GatewayEngine:
             await self._run_attempt_loop_async(
                 request, route_ladder, initial_route, initial_leg, start_time_monotonic,
                 validator_hook=validator_hook,
+                max_validation_retries=resolved_val_retries,
             )
         )
 
@@ -419,11 +442,18 @@ class GatewayEngine:
         request: LLMRequestV1,
         validator_hook: Optional[Callable[..., Any]] = None,
         executor: Optional[ThreadPoolExecutor] = None,
+        *,
+        max_validation_retries: Optional[int] = None,
     ) -> LLMResultV1:
         """Run synchronous invoke_llm safely in a thread-pool executor."""
         loop = asyncio.get_running_loop()
         from functools import partial
-        call_fn = partial(self.invoke_llm, request, validator_hook=validator_hook)
+        call_fn = partial(
+            self.invoke_llm,
+            request,
+            validator_hook=validator_hook,
+            max_validation_retries=max_validation_retries,
+        )
         return await loop.run_in_executor(executor, call_fn)
 
     def invoke_llm_stream(self, request: LLMRequestV1):

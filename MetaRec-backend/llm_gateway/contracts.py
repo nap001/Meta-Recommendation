@@ -12,6 +12,7 @@ from llm_gateway.constants import (
     DEFAULT_BUDGET_MAX_COST_USD,
     DEFAULT_BUDGET_MAX_OUTPUT_TOKENS,
     DEFAULT_BUDGET_MAX_PHYSICAL_ATTEMPTS,
+    DEFAULT_BUDGET_MAX_VALIDATION_RETRIES,
     DEFAULT_CONTEXT_VERSION,
     DEFAULT_DATA_CLASS,
     DEFAULT_GENERATION_MAX_OUTPUT_TOKENS,
@@ -110,6 +111,7 @@ class BudgetConfigV1(BaseModel):
     max_output_tokens: int = Field(default=DEFAULT_BUDGET_MAX_OUTPUT_TOKENS, gt=0)
     max_total_tokens: Optional[int] = Field(default=None, gt=0)
     max_cost_usd: float = Field(default=DEFAULT_BUDGET_MAX_COST_USD, gt=0.0)
+    max_validation_retries: int = Field(default=DEFAULT_BUDGET_MAX_VALIDATION_RETRIES, ge=0, le=5)
     model_config = ConfigDict(extra="forbid")
 
 

@@ -192,6 +192,7 @@ def run_attempt_loop_sync(
     time_fn: Callable[[], float] = time.time,
     sleep_fn: Callable[[float], None] = time.sleep,
     jitter_fn: Callable[[int], float] = _jitter_sleep_seconds,
+    max_validation_retries: Optional[int] = None,
 ) -> Tuple[
     List[PhysicalAttemptV1],
     Optional[OutputPayloadV1],
@@ -203,10 +204,15 @@ def run_attempt_loop_sync(
 ]:
     """Synchronous attempt-loop body shared by invoke_llm."""
     deadline_ms = request.budget.deadline_ms
+    max_val_retries = (
+        request.budget.max_validation_retries
+        if max_validation_retries is None
+        else max_validation_retries
+    )
     attempts: List[PhysicalAttemptV1] = []
-    adaptations: Dict[str, Any] = {"removed_params": []}
 
     attempt_count = 0
+    validation_retries = 0
     last_error: Optional[LLMErrorV1] = None
     selected_route: Optional[RouteV1] = None
     released_output: Optional[OutputPayloadV1] = None
@@ -254,9 +260,10 @@ def run_attempt_loop_sync(
             continue
 
         route_attempts = 0
-        validation_retries = 0
+        effective_route_cap = route_attempt_cap
+        adaptations: Dict[str, Any] = {"removed_params": []}
         retry_kind = AttemptKind.TRANSPORT_RETRY
-        while route_attempts < route_attempt_cap:
+        while route_attempts < effective_route_cap:
             elapsed_ms = (monotonic_fn() - start_time_monotonic) * MS_PER_SECOND
             if elapsed_ms >= deadline_ms:
                 last_error = BudgetExhaustedError(GatewayErrorCode.DEADLINE_EXHAUSTED.value, f"Request deadline of {deadline_ms}ms exceeded")
@@ -364,16 +371,16 @@ def run_attempt_loop_sync(
                     if val_summary.semantic == ValidationGateStatus.FAILED and leg == PolicyLeg.CHEAP:
                         break
 
-                    # Trigger bounded validation repair attempt if within budget and eligible contract
+                    # Trigger bounded validation repair attempt if within logical-request & physical budgets
                     can_repair = (
-                        validation_retries < 1
-                        and route_attempts < route_attempt_cap
+                        validation_retries < max_val_retries
                         and attempt_count < request.budget.max_physical_attempts
                         and (is_registered_contract(request) or request.policy_tag == "confirmation.payload")
                     )
                     if can_repair:
                         retry_kind = AttemptKind.VALIDATION_RETRY
                         validation_retries += 1
+                        effective_route_cap = max(effective_route_cap, route_attempts + 1)
                         adaptations["validation_repair"] = True
                         adaptations["validation_errors"] = list(val_summary.errors)
                         continue
@@ -389,10 +396,25 @@ def run_attempt_loop_sync(
                 attempts.append(attempt)
                 last_error = exc
                 retry_kind = AttemptKind.COMPATIBILITY_RETRY
-                if "temperature" in str(exc).lower():
+                exc_lower = str(exc).lower()
+                if (
+                    exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+                    or "response_format" in exc_lower
+                ):
+                    if "response_format" in adaptations["removed_params"]:
+                        break
+                    adaptations["removed_params"].append("response_format")
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
+                elif "temperature" in exc_lower:
+                    if "temperature" in adaptations["removed_params"]:
+                        break
                     adaptations["removed_params"].append("temperature")
-                elif "max_tokens" in str(exc).lower() or "extra_body" in str(exc).lower():
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
+                elif "max_tokens" in exc_lower or "extra_body" in exc_lower:
+                    if adaptations.get("use_max_completion_tokens"):
+                        break
                     adaptations["use_max_completion_tokens"] = True
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
                 else:
                     break
 
@@ -466,6 +488,7 @@ async def run_attempt_loop_async(
     time_fn: Callable[[], float] = time.time,
     async_sleep_fn: Callable[[float], Any] = asyncio.sleep,
     jitter_fn: Callable[[int], float] = _jitter_sleep_seconds,
+    max_validation_retries: Optional[int] = None,
 ) -> Tuple[
     List[PhysicalAttemptV1],
     Optional[OutputPayloadV1],
@@ -477,10 +500,15 @@ async def run_attempt_loop_async(
 ]:
     """Asynchronous attempt-loop body shared by invoke_llm_async."""
     deadline_ms = request.budget.deadline_ms
+    max_val_retries = (
+        request.budget.max_validation_retries
+        if max_validation_retries is None
+        else max_validation_retries
+    )
     attempts: List[PhysicalAttemptV1] = []
-    adaptations: Dict[str, Any] = {"removed_params": []}
 
     attempt_count = 0
+    validation_retries = 0
     last_error: Optional[LLMErrorV1] = None
     selected_route: Optional[RouteV1] = None
     released_output: Optional[OutputPayloadV1] = None
@@ -528,9 +556,10 @@ async def run_attempt_loop_async(
             continue
 
         route_attempts = 0
-        validation_retries = 0
+        effective_route_cap = route_attempt_cap
+        adaptations: Dict[str, Any] = {"removed_params": []}
         retry_kind = AttemptKind.TRANSPORT_RETRY
-        while route_attempts < route_attempt_cap:
+        while route_attempts < effective_route_cap:
             elapsed_ms = (monotonic_fn() - start_time_monotonic) * MS_PER_SECOND
             if elapsed_ms >= deadline_ms:
                 last_error = BudgetExhaustedError(GatewayErrorCode.DEADLINE_EXHAUSTED.value, f"Request deadline of {deadline_ms}ms exceeded")
@@ -636,16 +665,16 @@ async def run_attempt_loop_async(
                     if val_summary.semantic == ValidationGateStatus.FAILED and leg == PolicyLeg.CHEAP:
                         break
 
-                    # Trigger bounded validation repair attempt if within budget and eligible contract
+                    # Trigger bounded validation repair attempt if within logical-request & physical budgets
                     can_repair = (
-                        validation_retries < 1
-                        and route_attempts < route_attempt_cap
+                        validation_retries < max_val_retries
                         and attempt_count < request.budget.max_physical_attempts
                         and (is_registered_contract(request) or request.policy_tag == "confirmation.payload")
                     )
                     if can_repair:
                         retry_kind = AttemptKind.VALIDATION_RETRY
                         validation_retries += 1
+                        effective_route_cap = max(effective_route_cap, route_attempts + 1)
                         adaptations["validation_repair"] = True
                         adaptations["validation_errors"] = list(val_summary.errors)
                         continue
@@ -661,10 +690,25 @@ async def run_attempt_loop_async(
                 attempts.append(attempt)
                 last_error = exc
                 retry_kind = AttemptKind.COMPATIBILITY_RETRY
-                if "temperature" in str(exc).lower():
+                exc_lower = str(exc).lower()
+                if (
+                    exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+                    or "response_format" in exc_lower
+                ):
+                    if "response_format" in adaptations["removed_params"]:
+                        break
+                    adaptations["removed_params"].append("response_format")
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
+                elif "temperature" in exc_lower:
+                    if "temperature" in adaptations["removed_params"]:
+                        break
                     adaptations["removed_params"].append("temperature")
-                elif "max_tokens" in str(exc).lower() or "extra_body" in str(exc).lower():
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
+                elif "max_tokens" in exc_lower or "extra_body" in exc_lower:
+                    if adaptations.get("use_max_completion_tokens"):
+                        break
                     adaptations["use_max_completion_tokens"] = True
+                    effective_route_cap = max(effective_route_cap, route_attempts + 1)
                 else:
                     break
 

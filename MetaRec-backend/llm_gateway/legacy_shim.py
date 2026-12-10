@@ -316,6 +316,25 @@ def build_legacy_request(
                 allowed_provider_ids=[LEGACY_PROVIDER_ID],
             )
 
+    raw_budget = meta.get("budget")
+    if isinstance(raw_budget, BudgetConfigV1):
+        budget = raw_budget
+    elif isinstance(raw_budget, dict):
+        try:
+            budget = BudgetConfigV1(**raw_budget)
+        except Exception:
+            budget = BudgetConfigV1(
+                deadline_ms=_env_int("LLM_GATEWAY_LEGACY_DEADLINE_MS", _DEFAULT_DEADLINE_MS, min_value=1),
+                max_physical_attempts=_max_physical_attempts(),
+                max_cost_usd=_env_float("LLM_GATEWAY_LEGACY_MAX_COST_USD", _DEFAULT_MAX_COST_USD, min_value=0.000001),
+            )
+    else:
+        budget = BudgetConfigV1(
+            deadline_ms=_env_int("LLM_GATEWAY_LEGACY_DEADLINE_MS", _DEFAULT_DEADLINE_MS, min_value=1),
+            max_physical_attempts=_max_physical_attempts(),
+            max_cost_usd=_env_float("LLM_GATEWAY_LEGACY_MAX_COST_USD", _DEFAULT_MAX_COST_USD, min_value=0.000001),
+        )
+
     return LLMRequestV1(
         request_id=f"legacy-{uuid.uuid4().hex}",
         policy_tag=policy_tag,
@@ -323,11 +342,7 @@ def build_legacy_request(
         generation=generation,
         response_contract=response_contract,
         routing_policy=routing_policy,
-        budget=BudgetConfigV1(
-            deadline_ms=_env_int("LLM_GATEWAY_LEGACY_DEADLINE_MS", _DEFAULT_DEADLINE_MS, min_value=1),
-            max_physical_attempts=_max_physical_attempts(),
-            max_cost_usd=_env_float("LLM_GATEWAY_LEGACY_MAX_COST_USD", _DEFAULT_MAX_COST_USD, min_value=0.000001),
-        ),
+        budget=budget,
         policy_context=policy_context,
     )
 

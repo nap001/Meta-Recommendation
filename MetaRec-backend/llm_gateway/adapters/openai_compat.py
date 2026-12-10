@@ -213,7 +213,16 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             return TransportError(GatewayErrorCode.CONNECT_ERROR.value, f"Provider connection error: {exc}", retryable=True)
         if "500" in exc_str or "502" in exc_str or "503" in exc_str or "504" in exc_str:
             return TransportError(GatewayErrorCode.PROVIDER_5XX.value, f"Provider 5xx server error: {exc}", retryable=True)
-        if "unsupported" in exc_str or "does not support" in exc_str or "extra_body" in exc_str:
+        if "response_format" in exc_str and any(
+            term in exc_str
+            for term in ("unsupported", "does not support", "not supported", "invalid", "unknown", "unrecognized", "json_object")
+        ):
+            return CompatibilityError(
+                GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value,
+                f"Provider does not support response_format: {exc}",
+                retryable=True,
+            )
+        if "unsupported" in exc_str or "does not support" in exc_str or "not supported" in exc_str or "extra_body" in exc_str:
             return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"Parameter incompatible with provider: {exc}", retryable=True)
         if "authentication" in exc_str or "401" in exc_str or "403" in exc_str:
             return ProviderError(GatewayErrorCode.AUTH_FAILED.value, f"Provider authentication failed: {exc}", retryable=False)

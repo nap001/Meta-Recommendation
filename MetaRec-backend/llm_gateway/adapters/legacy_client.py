@@ -170,10 +170,15 @@ class LegacyClientAdapter(BaseLLMAdapter):
             adapted = self._adapt_fn(self.wire_request, exc)
             if adapted:
                 self.last_error_was_adaptation = True
-                # The engine keys its compatibility retry on the parameter name
-                # appearing in the message ("temperature" / "max_tokens").
+                error_code = (
+                    GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+                    if adapted == "response_format"
+                    else GatewayErrorCode.UNSUPPORTED_PARAMETER.value
+                )
+                # The engine keys its compatibility retry on the error code and
+                # adapted field name ("response_format" / "temperature" / "max_tokens").
                 return CompatibilityError(
-                    GatewayErrorCode.UNSUPPORTED_PARAMETER.value,
+                    error_code,
                     f"Provider rejected parameter '{adapted}'; request adapted for retry",
                 )
 

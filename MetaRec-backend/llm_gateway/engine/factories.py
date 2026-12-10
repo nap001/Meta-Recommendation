@@ -68,26 +68,45 @@ def get_gateway_engine() -> GatewayEngine:
 def invoke_llm(
     request: LLMRequestV1,
     validator_hook: Optional[Callable[..., Any]] = None,
+    *,
+    max_validation_retries: Optional[int] = None,
 ) -> LLMResultV1:
     """Public synchronous entry point for LLM Gateway."""
-    return _GLOBAL_ENGINE.invoke_llm(request, validator_hook=validator_hook)
+    return _GLOBAL_ENGINE.invoke_llm(
+        request,
+        validator_hook=validator_hook,
+        max_validation_retries=max_validation_retries,
+    )
 
 
 async def invoke_llm_async(
     request: LLMRequestV1,
     validator_hook: Optional[Callable[..., Any]] = None,
+    *,
+    max_validation_retries: Optional[int] = None,
 ) -> LLMResultV1:
     """Public asynchronous entry point for LLM Gateway."""
-    return await _GLOBAL_ENGINE.invoke_llm_async(request, validator_hook=validator_hook)
+    return await _GLOBAL_ENGINE.invoke_llm_async(
+        request,
+        validator_hook=validator_hook,
+        max_validation_retries=max_validation_retries,
+    )
 
 
 async def invoke_llm_in_executor(
     request: LLMRequestV1,
     validator_hook: Optional[Callable[..., Any]] = None,
     executor: Optional[ThreadPoolExecutor] = None,
+    *,
+    max_validation_retries: Optional[int] = None,
 ) -> LLMResultV1:
     """Run the global sync engine safely from within an async context."""
-    return await _GLOBAL_ENGINE.invoke_llm_in_executor(request, validator_hook=validator_hook, executor=executor)
+    return await _GLOBAL_ENGINE.invoke_llm_in_executor(
+        request,
+        validator_hook=validator_hook,
+        executor=executor,
+        max_validation_retries=max_validation_retries,
+    )
 
 
 def invoke_llm_stream(request: LLMRequestV1):

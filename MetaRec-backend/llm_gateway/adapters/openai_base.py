@@ -211,6 +211,15 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
 
         # Incompatible parameters or bad requests
         if status_code == HTTP_STATUS_BAD_REQUEST:
+            if "response_format" in msg_lower and any(
+                term in msg_lower
+                for term in ("unsupported", "does not support", "not supported", "invalid", "unknown", "unrecognized", "parameter", "json_object")
+            ):
+                return CompatibilityError(
+                    GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value,
+                    f"OpenAI response_format incompatible: {msg}",
+                    retryable=True,
+                )
             if any(term in msg_lower for term in ("unsupported", "parameter", "extra_body", "unknown parameter")):
                 return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"OpenAI parameter incompatible: {msg}", retryable=True)
             return ProviderError(GatewayErrorCode.INVALID_REQUEST.value, f"OpenAI bad request (400): {msg}", retryable=False)

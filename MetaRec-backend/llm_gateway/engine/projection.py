@@ -229,8 +229,11 @@ def normalize_request_kwargs(
     else:
         kwargs["max_tokens"] = effective_max_tokens
 
-    # JSON response format
-    if request.response_contract.kind == ResponseKind.JSON:
+    # JSON response format (skip if stripped by a compatibility adaptation)
+    if (
+        request.response_contract.kind == ResponseKind.JSON
+        and "response_format" not in adaptations.get("removed_params", [])
+    ):
         if provider_cap and provider_cap.features.supports_json_object:
             kwargs["response_format"] = {"type": "json_object"}
 
