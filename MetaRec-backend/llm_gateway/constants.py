@@ -228,6 +228,9 @@ POLICY_TAG_ITINERARY_CONTAINMENT: str = "itinerary.classify_containment"
 POLICY_TAG_ITINERARY_REPAIR: str = "itinerary.propose_repair"
 POLICY_TAG_AGENT_PLAN: str = "agent.restaurant_plan"
 POLICY_TAG_AGENT_SUMMARY: str = "agent.restaurant_summary"
+POLICY_TAG_DEBUG_SDK_CHAT: str = "debug.sdk_chat"
+POLICY_TAG_DEBUG_EXPLAIN_TRACE: str = "debug.explain_trace"
+POLICY_TAG_DEBUG_GENERATE_JSON: str = "debug.generate_json_input"
 
 CHEAP_ROUTE_ELIGIBLE_TAGS: frozenset[str] = frozenset({
     POLICY_TAG_CONVERSATION_SUMMARY,
@@ -244,6 +247,9 @@ NEVER_CHEAP_ROUTE_TAGS: frozenset[str] = frozenset({
     POLICY_TAG_ITINERARY_REPAIR,
     POLICY_TAG_AGENT_PLAN,
     POLICY_TAG_AGENT_SUMMARY,
+    POLICY_TAG_DEBUG_SDK_CHAT,
+    POLICY_TAG_DEBUG_EXPLAIN_TRACE,
+    POLICY_TAG_DEBUG_GENERATE_JSON,
 })
 
 PRODUCER_ID_SUMMARY_SAFETY: str = "summary_safety_context.v1"

@@ -255,12 +255,19 @@ def normalize_request_kwargs(
             ]
 
         if request.tool_choice and "tools" in kwargs:
+            reverse_map = {d.source_tool_name: d.llm_tool_name for d in projection.definitions}
             if isinstance(request.tool_choice, str):
-                kwargs["tool_choice"] = request.tool_choice
+                if request.tool_choice in ("none", "auto", "required"):
+                    kwargs["tool_choice"] = request.tool_choice
+                else:
+                    wire_choice_name = reverse_map.get(request.tool_choice, request.tool_choice)
+                    kwargs["tool_choice"] = {
+                        "type": "function",
+                        "function": {"name": wire_choice_name},
+                    }
             elif isinstance(request.tool_choice, dict):
                 choice_func = request.tool_choice.get("function", {})
                 fn_name = choice_func.get("name", "")
-                reverse_map = {d.source_tool_name: d.llm_tool_name for d in projection.definitions}
                 wire_choice_name = reverse_map.get(fn_name, fn_name)
                 kwargs["tool_choice"] = {
                     "type": "function",

@@ -7,9 +7,10 @@ Implements ``summary_safety_context.v1`` and ``confirmation_context.v1`` inside
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import inspect
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from llm_gateway.constants import (
     DEFAULT_CONTEXT_VERSION,
@@ -17,6 +18,9 @@ from llm_gateway.constants import (
     POLICY_TAG_AGENT_SUMMARY,
     POLICY_TAG_CONFIRMATION_PAYLOAD,
     POLICY_TAG_CONVERSATION_SUMMARY,
+    POLICY_TAG_DEBUG_EXPLAIN_TRACE,
+    POLICY_TAG_DEBUG_GENERATE_JSON,
+    POLICY_TAG_DEBUG_SDK_CHAT,
     POLICY_TAG_GATHER_ACTION,
     POLICY_TAG_INTENT_ANALYZE,
     POLICY_TAG_ITINERARY_CONSTRAINTS,
@@ -36,19 +40,143 @@ CONFIRMATION_CONTEXT_VERSION: str = DEFAULT_CONTEXT_VERSION
 
 _ALLOWED_ROUTE_MODES = frozenset({"single_domain", "multi_domain", "itinerary", "domain_error"})
 
-# Maps the 11 MetaRec call-site function names to their canonical WP5 policy_tag
+
+@dataclass(frozen=True)
+class CallSiteInventoryEntry:
+    """Authoritative WP5 production call-site metadata entry (WP5 README#L384)."""
+
+    module_path: str
+    function_name: str
+    policy_tag: str
+    risk_class: str  # "low" or "high"
+    response_contract_id: str
+    cheap_route_eligible: bool
+    expected_producer_id: Optional[str] = None
+    helper_function_name: Optional[str] = None
+
+
+# Canonical inventory covering 100% of MetaRec backend LLM call sites.
+CALL_SITE_INVENTORY: Tuple[CallSiteInventoryEntry, ...] = (
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="summarize_conversation",
+        helper_function_name="_invoke_managed_summary",
+        policy_tag=POLICY_TAG_CONVERSATION_SUMMARY,
+        risk_class="low",
+        response_contract_id="conversation.summary.text.v1",
+        cheap_route_eligible=True,
+        expected_producer_id=PRODUCER_ID_SUMMARY_SAFETY,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="generate_confirmation_payload",
+        policy_tag=POLICY_TAG_CONFIRMATION_PAYLOAD,
+        risk_class="low",
+        response_contract_id="confirmation.payload.response.v1",
+        cheap_route_eligible=True,
+        expected_producer_id=PRODUCER_ID_CONFIRMATION_CONTEXT,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="propose_gather_action",
+        policy_tag=POLICY_TAG_GATHER_ACTION,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="analyze_user_message",
+        policy_tag=POLICY_TAG_INTENT_ANALYZE,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="extract_itinerary_constraints",
+        policy_tag=POLICY_TAG_ITINERARY_CONSTRAINTS,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="enrich_itinerary_durations",
+        policy_tag=POLICY_TAG_ITINERARY_DURATIONS,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="classify_itinerary_candidate_roles",
+        policy_tag=POLICY_TAG_ITINERARY_ROLES,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="classify_itinerary_containment",
+        policy_tag=POLICY_TAG_ITINERARY_CONTAINMENT,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="llm_service.py",
+        function_name="propose_itinerary_repair",
+        policy_tag=POLICY_TAG_ITINERARY_REPAIR,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="agent/agent_plan.py",
+        function_name="run_demo",
+        policy_tag=POLICY_TAG_AGENT_PLAN,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="agent/agent_summary.py",
+        function_name="summarize_recommendations",
+        policy_tag=POLICY_TAG_AGENT_SUMMARY,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="main.py",
+        function_name="_debug_sdk_chat",
+        policy_tag=POLICY_TAG_DEBUG_SDK_CHAT,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="internal/debug/router.py",
+        function_name="explain_trace",
+        policy_tag=POLICY_TAG_DEBUG_EXPLAIN_TRACE,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+    CallSiteInventoryEntry(
+        module_path="internal/debug/router.py",
+        function_name="_generate_llm_json_from_schema",
+        policy_tag=POLICY_TAG_DEBUG_GENERATE_JSON,
+        risk_class="high",
+        response_contract_id="legacy.passthrough.v1",
+        cheap_route_eligible=False,
+    ),
+)
+
+# Maps all inventoried MetaRec call-site function names to their canonical WP5 policy_tag
 CALL_SITE_TAG_MAP: Dict[str, str] = {
-    "summarize_conversation": POLICY_TAG_CONVERSATION_SUMMARY,
-    "generate_confirmation_payload": POLICY_TAG_CONFIRMATION_PAYLOAD,
-    "propose_gather_action": POLICY_TAG_GATHER_ACTION,
-    "analyze_user_message": POLICY_TAG_INTENT_ANALYZE,
-    "extract_itinerary_constraints": POLICY_TAG_ITINERARY_CONSTRAINTS,
-    "enrich_itinerary_durations": POLICY_TAG_ITINERARY_DURATIONS,
-    "classify_itinerary_candidate_roles": POLICY_TAG_ITINERARY_ROLES,
-    "classify_itinerary_containment": POLICY_TAG_ITINERARY_CONTAINMENT,
-    "propose_itinerary_repair": POLICY_TAG_ITINERARY_REPAIR,
-    "run_demo": POLICY_TAG_AGENT_PLAN,
-    "summarize_recommendations": POLICY_TAG_AGENT_SUMMARY,
+    entry.function_name: entry.policy_tag for entry in CALL_SITE_INVENTORY
 }
 
 
