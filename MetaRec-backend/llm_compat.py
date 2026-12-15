@@ -139,16 +139,14 @@ def _error_text(exc: Exception) -> str:
 
 def _adapt_request_from_error(request: Dict[str, Any], exc: Exception) -> str | None:
     """Adapt one unsupported parameter, returning its name when changed."""
+    from llm_gateway.adapters.base import is_unsupported_response_format_error
+
     message = _error_text(exc)
     unsupported = any(
         token in message for token in ("unsupported", "does not support", "not supported", "only the default")
     )
 
-    if "response_format" in request and "response_format" in message and (
-        unsupported
-        or getattr(exc, "status_code", None) == 400
-        or any(token in message for token in ("json_object", "invalid", "unknown", "unrecognized"))
-    ):
+    if "response_format" in request and is_unsupported_response_format_error(exc):
         request.pop("response_format", None)
         return "response_format"
 

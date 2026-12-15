@@ -269,7 +269,11 @@ def test_cheap_route_selection_and_fallback_ladder(fake_adapter: FakeLLMAdapter)
     req = _make_request(
         policy_tag="conversation.summary",
         routing_policy=routing,
-        policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
+        policy_context=PolicyContextV1(
+            contains_itinerary_state=False,
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            producer_id="summary_safety_context.v1",
+        ),
     )
 
     # 1. Successful execution on cheap route
@@ -334,7 +338,11 @@ def test_kill_switch_forces_baseline(fake_adapter: FakeLLMAdapter):
     req = _make_request(
         policy_tag="conversation.summary",
         routing_policy=routing,
-        policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
+        policy_context=PolicyContextV1(
+            contains_itinerary_state=False,
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            producer_id="summary_safety_context.v1",
+        ),
     )
 
     # Engage kill switch

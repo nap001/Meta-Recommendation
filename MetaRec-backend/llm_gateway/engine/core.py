@@ -16,6 +16,7 @@ from llm_gateway.adapters.openai_compat import OpenAICompatibleAdapter
 from llm_gateway.constants import (
     AdapterKind,
     DEFAULT_MAX_ATTEMPTS_PER_ROUTE,
+    MAX_BUDGET_VALIDATION_RETRIES,
     ProviderId,
 )
 from llm_gateway.contracts import (
@@ -334,8 +335,15 @@ class GatewayEngine:
     ) -> int:
         if max_validation_retries is None:
             return request.budget.max_validation_retries
-        if isinstance(max_validation_retries, bool) or not isinstance(max_validation_retries, int) or max_validation_retries < 0:
-            raise ValueError("max_validation_retries must be a non-negative integer")
+        if (
+            isinstance(max_validation_retries, bool)
+            or not isinstance(max_validation_retries, int)
+            or max_validation_retries < 0
+            or max_validation_retries > MAX_BUDGET_VALIDATION_RETRIES
+        ):
+            raise ValueError(
+                f"max_validation_retries must be a non-negative integer between 0 and {MAX_BUDGET_VALIDATION_RETRIES}"
+            )
         return max_validation_retries
 
     def _preflight_request(

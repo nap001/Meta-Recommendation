@@ -51,6 +51,20 @@ from llm_gateway.engine.validation_runner import (
 logger = logging.getLogger(__name__)
 
 
+def _optional_token_int(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def _attempt_total_tokens(attempt: PhysicalAttemptV1) -> int:
+    if attempt.total_tokens is not None:
+        return attempt.total_tokens
+    if attempt.prompt_tokens is not None or attempt.completion_tokens is not None:
+        return (attempt.prompt_tokens or 0) + (attempt.completion_tokens or 0)
+    return 0
+
+
 def record_attempt(
     registry: ProviderRegistry,
     request: LLMRequestV1,
@@ -75,15 +89,19 @@ def record_attempt(
 
     # Distinguish missing usage (None) vs explicitly reported 0
     if resp is not None:
-        p_tokens = resp.prompt_tokens
-        c_tokens = resp.completion_tokens
-        t_tokens = resp.total_tokens
-        is_usage_reported = resp.is_usage_reported if (p_tokens is not None) else False
+        p_tokens = _optional_token_int(resp.prompt_tokens)
+        c_tokens = _optional_token_int(resp.completion_tokens)
+        t_tokens = _optional_token_int(resp.total_tokens)
+        has_any_tokens = (p_tokens is not None) or (c_tokens is not None) or (t_tokens is not None)
+        is_usage_reported = bool(resp.is_usage_reported) and has_any_tokens
     else:
-        p_tokens = getattr(error, "prompt_tokens", None)
-        c_tokens = getattr(error, "completion_tokens", None)
-        t_tokens = getattr(error, "total_tokens", None)
-        is_usage_reported = p_tokens is not None
+        p_tokens = _optional_token_int(getattr(error, "prompt_tokens", None))
+        c_tokens = _optional_token_int(getattr(error, "completion_tokens", None))
+        t_tokens = _optional_token_int(getattr(error, "total_tokens", None))
+        is_usage_reported = (p_tokens is not None) or (c_tokens is not None) or (t_tokens is not None)
+
+    if is_usage_reported and t_tokens is None:
+        t_tokens = (p_tokens or 0) + (c_tokens or 0)
 
     provider_cap = registry.get_provider(route.provider_id)
     rate_entry = pricing.get_price(route.provider_id, route.model_id)
@@ -93,13 +111,17 @@ def record_attempt(
         else getattr(rate_entry, "price_table_version", pricing.pricing_snapshot_id)
     )
 
-    if is_usage_reported and p_tokens is not None and c_tokens is not None:
+    if is_usage_reported and (p_tokens is not None or c_tokens is not None):
+        billable_prompt = p_tokens or 0
+        billable_completion = c_tokens or 0
         if provider_cap is None:
             # Unregistered provider: keep existing LLM_PRICE_* env price table
             from llm_usage import estimate_cost
-            cost_usd = estimate_cost(route.model_id, p_tokens, c_tokens)
+            cost_usd = estimate_cost(route.model_id, billable_prompt, billable_completion)
         else:
-            cost_usd = pricing.calculate_cost_usd(route.provider_id, route.model_id, p_tokens, c_tokens)
+            cost_usd = pricing.calculate_cost_usd(
+                route.provider_id, route.model_id, billable_prompt, billable_completion
+            )
     else:
         cost_usd = 0.0
 
@@ -286,7 +308,7 @@ def run_attempt_loop_sync(
                 terminal_failure = True
                 break
 
-            total_tokens_so_far = sum(a.total_tokens for a in attempts if a.total_tokens is not None)
+            total_tokens_so_far = sum(_attempt_total_tokens(a) for a in attempts)
             if request.budget.max_total_tokens and total_tokens_so_far >= request.budget.max_total_tokens:
                 last_error = BudgetExhaustedError(
                     GatewayErrorCode.TOKEN_BUDGET_EXHAUSTED.value,
@@ -587,7 +609,7 @@ async def run_attempt_loop_async(
                 terminal_failure = True
                 break
 
-            total_tokens_so_far = sum(a.total_tokens for a in attempts if a.total_tokens is not None)
+            total_tokens_so_far = sum(_attempt_total_tokens(a) for a in attempts)
             if request.budget.max_total_tokens and total_tokens_so_far >= request.budget.max_total_tokens:
                 last_error = BudgetExhaustedError(
                     GatewayErrorCode.TOKEN_BUDGET_EXHAUSTED.value,

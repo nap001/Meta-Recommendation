@@ -36,7 +36,12 @@ if "proxies" not in httpx.Client.__init__.__code__.co_varnames:
 
 from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
+from llm_gateway.adapters.base import (
+    BaseLLMAdapter,
+    RawAdapterResponse,
+    is_unsupported_response_format_error,
+    parse_retry_after_seconds,
+)
 from llm_gateway.constants import (
     DEFAULT_AZURE_API_VERSION,
     DEFAULT_GROQ_BASE_URL,
@@ -270,10 +275,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 f"Provider does not support the supplied tools: {exc}",
                 retryable=True,
             )
-        if "response_format" in exc_str and any(
-            term in exc_str
-            for term in ("unsupported", "does not support", "not supported", "invalid", "unknown", "unrecognized", "json_object")
-        ):
+        if is_unsupported_response_format_error(exc, message=exc_str):
             return CompatibilityError(
                 GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value,
                 f"Provider does not support response_format: {exc}",

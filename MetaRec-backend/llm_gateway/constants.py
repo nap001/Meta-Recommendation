@@ -156,6 +156,7 @@ DEFAULT_BUDGET_MAX_PHYSICAL_ATTEMPTS: int = 3
 DEFAULT_BUDGET_MAX_OUTPUT_TOKENS: int = 2048
 DEFAULT_BUDGET_MAX_COST_USD: float = 0.50
 DEFAULT_BUDGET_MAX_VALIDATION_RETRIES: int = 1
+MAX_BUDGET_VALIDATION_RETRIES: int = 50
 
 DEFAULT_MODEL_CONTEXT_WINDOW: int = 128000
 DEFAULT_MODEL_MAX_OUTPUT_TOKENS: int = 4096
@@ -248,19 +249,25 @@ NEVER_CHEAP_ROUTE_TAGS: frozenset[str] = frozenset({
 PRODUCER_ID_SUMMARY_SAFETY: str = "summary_safety_context.v1"
 PRODUCER_ID_CONFIRMATION_CONTEXT: str = "confirmation_context.v1"
 
+# Authoritative safety-context producers permitted for cheap-route eligibility.
+# Generic/test placeholders (e.g. "default_producer", "test") are never eligible.
 REGISTERED_CONTEXT_PRODUCERS: frozenset[str] = frozenset({
-    DEFAULT_PRODUCER_ID,
     PRODUCER_ID_SUMMARY_SAFETY,
     PRODUCER_ID_CONFIRMATION_CONTEXT,
-    "test_producer",
-    "test",
+})
+
+# Each cheap-eligible call site accepts only its own authoritative producer.
+TAG_EXPECTED_CONTEXT_PRODUCERS: dict[str, str] = {
+    POLICY_TAG_CONVERSATION_SUMMARY: PRODUCER_ID_SUMMARY_SAFETY,
+    POLICY_TAG_CONFIRMATION_PAYLOAD: PRODUCER_ID_CONFIRMATION_CONTEXT,
+}
+
+ALLOWED_CHEAP_SAFETY_CLASSES: frozenset[str] = frozenset({
+    DEFAULT_SAFETY_CLASS,
 })
 
 REGISTERED_CONTEXT_VERSIONS: frozenset[str] = frozenset({
     DEFAULT_CONTEXT_VERSION,
-    "v1",
-    PRODUCER_ID_SUMMARY_SAFETY,
-    PRODUCER_ID_CONFIRMATION_CONTEXT,
 })
 
 DEFAULT_CONTEXT_MAX_AGE_SECONDS: float = 300.0

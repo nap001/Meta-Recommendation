@@ -117,6 +117,12 @@ class FakeLLMAdapter(BaseLLMAdapter):
         if scripted.error_to_raise:
             setattr(scripted.error_to_raise, "prompt_tokens", scripted.prompt_tokens)
             setattr(scripted.error_to_raise, "completion_tokens", scripted.completion_tokens)
+            err_total = (
+                (scripted.prompt_tokens or 0) + (scripted.completion_tokens or 0)
+                if (scripted.prompt_tokens is not None or scripted.completion_tokens is not None)
+                else None
+            )
+            setattr(scripted.error_to_raise, "total_tokens", err_total)
             raise scripted.error_to_raise
 
         p_tok = scripted.prompt_tokens
@@ -158,6 +164,12 @@ class FakeLLMAdapter(BaseLLMAdapter):
         if scripted.error_to_raise:
             setattr(scripted.error_to_raise, "prompt_tokens", scripted.prompt_tokens)
             setattr(scripted.error_to_raise, "completion_tokens", scripted.completion_tokens)
+            err_total = (
+                (scripted.prompt_tokens or 0) + (scripted.completion_tokens or 0)
+                if (scripted.prompt_tokens is not None or scripted.completion_tokens is not None)
+                else None
+            )
+            setattr(scripted.error_to_raise, "total_tokens", err_total)
             raise scripted.error_to_raise
 
         p_tok = scripted.prompt_tokens

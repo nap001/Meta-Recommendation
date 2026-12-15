@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 import time
 from enum import Enum
 from typing import Any, Dict, List, Optional, Union
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
 
 from llm_gateway.constants import (
     DEFAULT_BUDGET_DEADLINE_MS,
@@ -13,6 +14,7 @@ from llm_gateway.constants import (
     DEFAULT_BUDGET_MAX_OUTPUT_TOKENS,
     DEFAULT_BUDGET_MAX_PHYSICAL_ATTEMPTS,
     DEFAULT_BUDGET_MAX_VALIDATION_RETRIES,
+    MAX_BUDGET_VALIDATION_RETRIES,
     DEFAULT_CONTEXT_VERSION,
     DEFAULT_DATA_CLASS,
     DEFAULT_GENERATION_MAX_OUTPUT_TOKENS,
@@ -111,7 +113,9 @@ class BudgetConfigV1(BaseModel):
     max_output_tokens: int = Field(default=DEFAULT_BUDGET_MAX_OUTPUT_TOKENS, gt=0)
     max_total_tokens: Optional[int] = Field(default=None, gt=0)
     max_cost_usd: float = Field(default=DEFAULT_BUDGET_MAX_COST_USD, gt=0.0)
-    max_validation_retries: int = Field(default=DEFAULT_BUDGET_MAX_VALIDATION_RETRIES, ge=0, le=5)
+    max_validation_retries: int = Field(
+        default=DEFAULT_BUDGET_MAX_VALIDATION_RETRIES, ge=0, le=MAX_BUDGET_VALIDATION_RETRIES
+    )
     model_config = ConfigDict(extra="forbid")
 
 
@@ -124,13 +128,23 @@ class RequestMode(str, Enum):
 
 class PolicyContextV1(BaseModel):
     """Call-site safety facts. contains_itinerary_state and request_mode MUST be explicitly provided."""
-    contains_itinerary_state: bool  # Required, no default
-    request_mode: RequestMode        # Required, no default
-    safety_class: str = DEFAULT_SAFETY_CLASS
-    producer_id: str = DEFAULT_PRODUCER_ID
-    context_version: str = DEFAULT_CONTEXT_VERSION
-    produced_at_utc: float = Field(default_factory=time.time)
+    contains_itinerary_state: StrictBool  # Required genuine bool; rejects string "false" / ints
+    request_mode: RequestMode             # Required, no default
+    safety_class: StrictStr = DEFAULT_SAFETY_CLASS
+    producer_id: StrictStr = DEFAULT_PRODUCER_ID
+    context_version: StrictStr = DEFAULT_CONTEXT_VERSION
+    produced_at_utc: float = Field(default_factory=time.time, allow_inf_nan=False)
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("produced_at_utc", mode="before")
+    @classmethod
+    def _validate_produced_at_utc(cls, value: Any) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("produced_at_utc must be a finite numeric Unix timestamp")
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("produced_at_utc must be a finite numeric Unix timestamp")
+        return numeric
 
 
 class PrivacyConfigV1(BaseModel):

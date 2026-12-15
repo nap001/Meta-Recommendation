@@ -9,7 +9,12 @@ import uuid
 from typing import Any, Dict, List, Optional
 import httpx
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
+from llm_gateway.adapters.base import (
+    BaseLLMAdapter,
+    RawAdapterResponse,
+    is_unsupported_response_format_error,
+    parse_retry_after_seconds,
+)
 from llm_gateway.constants import (
     AUTH_HTTP_STATUSES,
     DEFAULT_OPENAI_BASE_URL,
@@ -226,10 +231,7 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
                     f"OpenAI tools incompatible: {msg}",
                     retryable=True,
                 )
-            if "response_format" in msg_lower and any(
-                term in msg_lower
-                for term in ("unsupported", "does not support", "not supported", "invalid", "unknown", "unrecognized", "parameter", "json_object")
-            ):
+            if is_unsupported_response_format_error(error_data=error_data, message=msg):
                 return CompatibilityError(
                     GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value,
                     f"OpenAI response_format incompatible: {msg}",

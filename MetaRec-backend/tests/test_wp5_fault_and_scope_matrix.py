@@ -1005,3 +1005,367 @@ async def test_summary_safety_context_enables_cheap_route_for_single_domain_and_
     service.async_client, calls_ks = _fake_summary_sdk("Kill-switch baseline summary.")
     await service._apply_conversation_summary("u-1", "c-4", upd_single)
     assert calls_ks[0]["model"] == "baseline-summary"
+
+
+# ── 5. Acceptance-Review Regressions (#1, #3, #4, #5) ───────────────────────
+
+
+@pytest.mark.asyncio
+async def test_validation_retry_bounds_aligned_0_to_50_schema_and_runtime():
+    from pydantic import ValidationError
+
+    # Schema accepts 0..50 and rejects <0 or >50
+    assert BudgetConfigV1(max_validation_retries=0).max_validation_retries == 0
+    assert BudgetConfigV1(max_validation_retries=50).max_validation_retries == 50
+    with pytest.raises(ValidationError):
+        BudgetConfigV1(max_validation_retries=-1)
+    with pytest.raises(ValidationError):
+        BudgetConfigV1(max_validation_retries=51)
+
+    # Runtime override accepts 0..50 (hard outer max_physical_attempts still caps attempts)
+    engine, adapter, _ = _make_engine()
+    entry = resolve_response_schema(CONFIRMATION_PAYLOAD_SCHEMA_ID)
+    assert entry is not None
+    reg = ValidatorRegistry()
+    register_wp5_semantic_validators(reg)
+    hook = create_wp5_external_validation_hook(
+        registry=reg,
+        confirmation_context=ConfirmationNormalizationContext(language="en", fallback_message="Confirm?"),
+    )
+    req = _make_request(
+        policy_tag="confirmation.payload",
+        response_contract=ResponseContractV1(
+            kind=ResponseKind.JSON,
+            schema_id=CONFIRMATION_PAYLOAD_SCHEMA_ID,
+            json_schema=entry.schema(),
+            semantic_validator_id=entry.semantic_validator_id,
+            validator_inputs={"allowed_preference_patch_keys": ["use_case"]},
+            allow_empty=False,
+        ),
+        routing_policy=RoutingPolicyV1(
+            mode=RoutingMode.BASELINE,
+            baseline_route=RouteV1(provider_id=ProviderId.FAKE.value, model_id="fake-strong"),
+            fallback_routes=[],
+        ),
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=2, max_cost_usd=1.0),
+    )
+
+    # 50 validation retries allowed, but max_physical_attempts=2 remains the hard ceiling
+    adapter.enqueue_response(ScriptedResponse(text="not json", prompt_tokens=5, completion_tokens=3))
+    adapter.enqueue_response(ScriptedResponse(text="still not json", prompt_tokens=5, completion_tokens=3))
+    res = engine.invoke_llm(req, validator_hook=hook, max_validation_retries=50)
+    assert res.status == ResultStatus.FAILED
+    assert len(res.attempts) == 2
+
+    adapter.enqueue_response(ScriptedResponse(text='{"message": "ok"}', prompt_tokens=5, completion_tokens=3))
+    res_async = await engine.invoke_llm_async(req, validator_hook=hook, max_validation_retries=50)
+    assert res_async.status == ResultStatus.SUCCEEDED
+
+    for bad_val in (-1, 51, True):
+        with pytest.raises(ValueError, match="between 0 and 50"):
+            engine.invoke_llm(req, max_validation_retries=bad_val)
+        with pytest.raises(ValueError, match="between 0 and 50"):
+            await engine.invoke_llm_async(req, max_validation_retries=bad_val)
+
+
+@pytest.mark.asyncio
+async def test_response_format_classification_avoids_false_positives_and_uses_structured_metadata():
+    import llm_compat
+    from llm_gateway.adapters.base import is_unsupported_response_format_error
+
+    req_http = httpx.Request("POST", "https://api.example.invalid/v1/chat/completions")
+
+    # 1. False-positive HTTP 400s that must NOT trigger UNSUPPORTED_RESPONSE_FORMAT or strip response_format
+    non_rf_bodies = [
+        {"error": {"message": "response_format was accepted, but messages must contain the word 'json'."}},
+        {"error": {"message": "response_format was accepted; invalid model name."}},
+        {"error": {"message": "Invalid temperature; response_format was accepted.", "param": "temperature"}},
+        {
+            "error": {
+                "message": "'messages' must contain the word 'json' in some form, to use 'response_format' of type 'json_object'.",
+                "param": "messages",
+            }
+        },
+    ]
+    for body in non_rf_bodies:
+        resp_400 = httpx.Response(400, request=req_http, json=body)
+        exc = BadRequestError(body["error"]["message"], response=resp_400, body=body)
+        assert is_unsupported_response_format_error(exc) is False
+
+        wire = {"model": "test-model", "messages": [], "response_format": {"type": "json_object"}}
+        assert llm_compat._adapt_request_from_error(wire, exc) is None
+        assert "response_format" in wire
+
+        compat_mapped = OpenAICompatibleAdapter(provider_id=ProviderId.GROQ.value)._handle_exception(exc)
+        assert getattr(compat_mapped, "code", None) != GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+
+        base_mapped = OpenAIBaseAdapter()._handle_http_error(400, body)
+        assert getattr(base_mapped, "code", None) != GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+
+    # End-to-end legacy async call: HTTP 400 stating response_format was accepted does NOT retry
+    accepted_body = {"error": {"message": "response_format was accepted, but prompt failed validation."}}
+    accepted_exc = BadRequestError(
+        accepted_body["error"]["message"],
+        response=httpx.Response(400, request=req_http, json=accepted_body),
+        body=accepted_body,
+    )
+    calls: List[Dict[str, Any]] = []
+
+    async def failing_create(**kwargs):
+        calls.append(deepcopy(kwargs))
+        raise accepted_exc
+
+    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=failing_create)))
+    with pytest.raises(BadRequestError):
+        await llm_compat.create_chat_completion_async(
+            fake_client,
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+            response_format={"type": "json_object"},
+        )
+    assert len(calls) == 1
+
+    # 2. Genuine unsupported response_format errors (structured param/code and explicit rejection text)
+    genuine_bodies = [
+        {"error": {"message": "Invalid parameter value.", "param": "response_format"}},
+        {"error": {"message": "Parameter 'response_format' is unsupported.", "code": "unsupported_parameter"}},
+        {"error": {"message": "This model does not support response_format of type json_object."}},
+        {"error": {"message": "Unrecognized request argument supplied: response_format"}},
+    ]
+    for body in genuine_bodies:
+        resp_400 = httpx.Response(400, request=req_http, json=body)
+        exc = BadRequestError(body["error"]["message"], response=resp_400, body=body)
+        assert is_unsupported_response_format_error(exc) is True
+
+        wire = {"model": "test-model", "messages": [], "response_format": {"type": "json_object"}}
+        assert llm_compat._adapt_request_from_error(wire, exc) == "response_format"
+        assert "response_format" not in wire
+
+        compat_mapped = OpenAICompatibleAdapter(provider_id=ProviderId.GROQ.value)._handle_exception(exc)
+        assert isinstance(compat_mapped, CompatibilityError)
+        assert compat_mapped.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+
+        base_mapped = OpenAIBaseAdapter()._handle_http_error(400, body)
+        assert isinstance(base_mapped, CompatibilityError)
+        assert base_mapped.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_failed_attempt_reported_usage_enforces_token_budget_and_matches_ledger(mode):
+    from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
+
+    class _PartialUsageErrorAdapter(BaseLLMAdapter):
+        """Simulates a failed attempt reporting prompt_tokens=75, completion_tokens=0 without total_tokens."""
+
+        def __init__(self):
+            self.calls = 0
+
+        def _next(self) -> RawAdapterResponse:
+            self.calls += 1
+            if self.calls == 1:
+                err = TransportError(GatewayErrorCode.PROVIDER_5XX.value, "500 after prompt ingest")
+                setattr(err, "prompt_tokens", 75)
+                setattr(err, "completion_tokens", 0)
+                # Deliberately omit total_tokens to mirror partial provider error usage
+                raise err
+            return RawAdapterResponse(
+                text="second attempt output",
+                prompt_tokens=5,
+                completion_tokens=2,
+                total_tokens=7,
+                is_usage_reported=True,
+                http_status=200,
+                model="fake-fast",
+            )
+
+        def execute(self, request, route, normalized_kwargs):
+            return self._next()
+
+        async def execute_async(self, request, route, normalized_kwargs):
+            return self._next()
+
+    # Case A: max_total_tokens=50 -> failed attempt consumes 75 -> blocks attempt 2; result & ledger both report 75
+    clock = FakeClock()
+    engine = create_engine(clock=clock, jitter_fn=lambda _: 0.01)
+    partial_adapter = _PartialUsageErrorAdapter()
+    engine.register_adapter(ProviderId.FAKE.value, partial_adapter)
+    req_capped = _make_request(
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=3, max_total_tokens=50, max_cost_usd=1.0),
+    )
+
+    ledger_a = llm_usage.UsageLedger()
+    tok_a = llm_usage.push_ledger(ledger_a)
+    try:
+        res_a = engine.invoke_llm(req_capped) if mode == "sync" else await engine.invoke_llm_async(req_capped)
+    finally:
+        llm_usage.reset_ledger(tok_a)
+
+    assert partial_adapter.calls == 1
+    assert len(res_a.attempts) == 1
+    assert res_a.status == ResultStatus.FAILED
+    assert res_a.error is not None and res_a.error.code == GatewayErrorCode.TOKEN_BUDGET_EXHAUSTED.value
+    assert res_a.attempts[0].prompt_tokens == 75
+    assert res_a.attempts[0].completion_tokens == 0
+    assert res_a.attempts[0].total_tokens == 75
+    assert res_a.usage.prompt_tokens == 75
+    assert res_a.usage.completion_tokens == 0
+    assert res_a.usage.total_tokens == 75
+    assert sum(e.total_tokens for e in ledger_a.events) == 75
+
+    # Case B: max_total_tokens=100 -> attempt 1 (75) fails, attempt 2 (7) succeeds -> cumulative 82 in result AND ledger
+    clock2 = FakeClock()
+    engine2 = create_engine(clock=clock2, jitter_fn=lambda _: 0.01)
+    partial_adapter2 = _PartialUsageErrorAdapter()
+    engine2.register_adapter(ProviderId.FAKE.value, partial_adapter2)
+    req_room = _make_request(
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=3, max_total_tokens=100, max_cost_usd=1.0),
+    )
+
+    ledger_b = llm_usage.UsageLedger()
+    tok_b = llm_usage.push_ledger(ledger_b)
+    try:
+        res_b = engine2.invoke_llm(req_room) if mode == "sync" else await engine2.invoke_llm_async(req_room)
+    finally:
+        llm_usage.reset_ledger(tok_b)
+
+    assert partial_adapter2.calls == 2
+    assert res_b.status == ResultStatus.SUCCEEDED
+    assert res_b.usage.prompt_tokens == 80
+    assert res_b.usage.completion_tokens == 2
+    assert res_b.usage.total_tokens == 82
+    assert sum(e.total_tokens for e in ledger_b.events) == 82
+
+
+def test_safety_context_strict_validation_and_tag_producer_binding(monkeypatch):
+    from pydantic import ValidationError
+
+    from llm_gateway.engine.routing import determine_initial_route, is_policy_context_fresh_and_valid
+    from llm_gateway.safety_context import CONFIRMATION_CONTEXT_PRODUCER_ID, build_confirmation_safety_context
+
+    monkeypatch.setenv("LLM_GATEWAY_ENROLLED_TAGS", "conversation.summary,confirmation.payload")
+    controls = kill_switch.KillSwitchManager()
+    monkeypatch.setattr(kill_switch, "_GLOBAL_KILL_SWITCH", controls)
+    now = 1_700_000_000.0
+
+    # 1. PolicyContextV1 rejects non-bool contains_itinerary_state and non-finite / bool / string timestamps
+    for bad_flag in ("false", "true", "0", 0, 1, None):
+        with pytest.raises(ValidationError):
+            PolicyContextV1(
+                contains_itinerary_state=bad_flag,  # type: ignore[arg-type]
+                request_mode=RequestMode.SINGLE_DOMAIN,
+                producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+                produced_at_utc=now,
+            )
+
+    for bad_ts in (float("nan"), float("inf"), float("-inf"), True, False, "1700000000"):
+        with pytest.raises(ValidationError):
+            PolicyContextV1(
+                contains_itinerary_state=False,
+                request_mode=RequestMode.SINGLE_DOMAIN,
+                producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+                produced_at_utc=bad_ts,  # type: ignore[arg-type]
+            )
+
+    # 2. legacy_shim._coerce_policy_context fails closed on malformed dicts AND bypassed model_construct objects
+    for malformed in (
+        {"contains_itinerary_state": "false", "request_mode": "single_domain", "producer_id": CONFIRMATION_CONTEXT_PRODUCER_ID, "produced_at_utc": now},
+        {"contains_itinerary_state": False, "request_mode": "single_domain", "producer_id": CONFIRMATION_CONTEXT_PRODUCER_ID, "produced_at_utc": float("nan")},
+        {"contains_itinerary_state": False, "request_mode": "single_domain", "producer_id": CONFIRMATION_CONTEXT_PRODUCER_ID, "produced_at_utc": float("inf")},
+        PolicyContextV1.model_construct(
+            contains_itinerary_state="false",
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            safety_class="standard",
+            producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+            context_version="1.0.0",
+            produced_at_utc=float("nan"),
+        ),
+    ):
+        coerced = legacy_shim._coerce_policy_context(malformed)
+        assert coerced.contains_itinerary_state is True
+        assert coerced.safety_class == "unknown"
+        assert coerced.producer_id == legacy_shim.LEGACY_PRODUCER_ID
+
+    # 3. Routing fails closed on bypassed model_construct, unexpected/cross-site producers, bad version, contradictory class
+    def _cheap_req(tag: str, ctx: PolicyContextV1) -> LLMRequestV1:
+        return LLMRequestV1.model_construct(
+            schema_version="llm-request.v1",
+            request_id="req-ctx-hardening",
+            policy_tag=tag,
+            messages=[MessageV1(role=RequestRole.USER, content="hi")],
+            generation=GenerationConfigV1(),
+            response_contract=ResponseContractV1(),
+            routing_policy=RoutingPolicyV1(
+                mode=RoutingMode.CHEAP_FIRST,
+                cheap_route=RouteV1(provider_id="fake_provider", model_id="fake-fast", policy_leg=PolicyLeg.CHEAP),
+                baseline_route=RouteV1(provider_id="fake_provider", model_id="fake-strong", policy_leg=PolicyLeg.BASELINE),
+            ),
+            budget=BudgetConfigV1(),
+            pricing_snapshot_id="pricing-snap-v1",
+            tools=None,
+            tool_choice=None,
+            policy_context=ctx,
+            trace_context=None,
+            privacy=None,
+        )
+
+    bypassed_str_false = PolicyContextV1.model_construct(
+        contains_itinerary_state="false",
+        request_mode=RequestMode.SINGLE_DOMAIN,
+        safety_class="standard",
+        producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+        context_version="1.0.0",
+        produced_at_utc=now,
+    )
+    assert determine_initial_route(_cheap_req("confirmation.payload", bypassed_str_false), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    bypassed_nan = PolicyContextV1.model_construct(
+        contains_itinerary_state=False,
+        request_mode=RequestMode.SINGLE_DOMAIN,
+        safety_class="standard",
+        producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+        context_version="1.0.0",
+        produced_at_utc=float("nan"),
+    )
+    assert is_policy_context_fresh_and_valid(bypassed_nan, policy_tag="confirmation.payload", now_utc=now) is False
+    assert determine_initial_route(_cheap_req("confirmation.payload", bypassed_nan), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    # Cross-site producer mismatch & placeholder producers must fail closed
+    for bad_producer in (SUMMARY_SAFETY_PRODUCER_ID, "default_producer", "test_producer", "test", "rogue.v1"):
+        ctx = PolicyContextV1(
+            contains_itinerary_state=False,
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            safety_class="standard",
+            producer_id=bad_producer,
+            context_version="1.0.0",
+            produced_at_utc=now,
+        )
+        assert determine_initial_route(_cheap_req("confirmation.payload", ctx), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    # Summary tag must also reject confirmation producer
+    conf_ctx = PolicyContextV1(**build_confirmation_safety_context({"mode": "single_domain", "domain": "movie"}, now_utc=now))
+    assert determine_initial_route(_cheap_req("conversation.summary", conf_ctx), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    # Contradictory safety_class ("itinerary") or unregistered version ("v1") must fail closed
+    contradictory = PolicyContextV1(
+        contains_itinerary_state=False,
+        request_mode=RequestMode.SINGLE_DOMAIN,
+        safety_class="itinerary",
+        producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+        context_version="1.0.0",
+        produced_at_utc=now,
+    )
+    assert determine_initial_route(_cheap_req("confirmation.payload", contradictory), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    bad_ver = PolicyContextV1(
+        contains_itinerary_state=False,
+        request_mode=RequestMode.SINGLE_DOMAIN,
+        safety_class="standard",
+        producer_id=CONFIRMATION_CONTEXT_PRODUCER_ID,
+        context_version="v1",
+        produced_at_utc=now,
+    )
+    assert determine_initial_route(_cheap_req("confirmation.payload", bad_ver), now_utc=now)[1] == PolicyLeg.BASELINE
+
+    # Matching authoritative confirmation_context.v1 selects CHEAP
+    assert determine_initial_route(_cheap_req("confirmation.payload", conf_ctx), now_utc=now)[1] == PolicyLeg.CHEAP

@@ -51,7 +51,13 @@ def build_result(
     total_lat_ms = (monotonic_fn() - start_time_monotonic) * MS_PER_SECOND
     tot_prompt = sum(a.prompt_tokens for a in attempts if a.prompt_tokens is not None)
     tot_comp = sum(a.completion_tokens for a in attempts if a.completion_tokens is not None)
-    tot_tokens = sum(a.total_tokens for a in attempts if a.total_tokens is not None)
+    tot_tokens = sum(
+        a.total_tokens
+        if a.total_tokens is not None
+        else ((a.prompt_tokens or 0) + (a.completion_tokens or 0))
+        for a in attempts
+        if a.total_tokens is not None or a.prompt_tokens is not None or a.completion_tokens is not None
+    )
     tot_cost = sum(a.cost_usd for a in attempts)
 
     usage = UsageSummaryV1(
@@ -97,6 +103,16 @@ def build_result(
         elif tot_cost >= request.budget.max_cost_usd:
             last_error = BudgetExhaustedError(
                 GatewayErrorCode.COST_BUDGET_EXHAUSTED.value, f"Max cost budget ${request.budget.max_cost_usd} exceeded"
+            )
+        elif request.budget.max_total_tokens is not None and tot_tokens >= request.budget.max_total_tokens:
+            last_error = BudgetExhaustedError(
+                GatewayErrorCode.TOKEN_BUDGET_EXHAUSTED.value,
+                f"Max total tokens budget {request.budget.max_total_tokens} exceeded (consumed {tot_tokens})",
+            )
+        elif request.budget.max_input_tokens is not None and tot_prompt >= request.budget.max_input_tokens:
+            last_error = BudgetExhaustedError(
+                GatewayErrorCode.TOKEN_BUDGET_EXHAUSTED.value,
+                f"Max input tokens budget {request.budget.max_input_tokens} exceeded (consumed {tot_prompt})",
             )
         elif total_lat_ms >= deadline_ms:
             last_error = BudgetExhaustedError(GatewayErrorCode.DEADLINE_EXHAUSTED.value, f"Request deadline of {deadline_ms}ms exceeded")

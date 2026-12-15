@@ -223,8 +223,12 @@ def strip_metarec_policy_fields(wire: Dict[str, Any]) -> Dict[str, Any]:
 
 def _coerce_policy_context(raw_ctx: Any) -> PolicyContextV1:
     if isinstance(raw_ctx, PolicyContextV1):
-        return raw_ctx
-    if isinstance(raw_ctx, dict):
+        try:
+            # Re-validate to catch model_construct() contexts carrying malformed types or NaN timestamps.
+            return PolicyContextV1(**dict(raw_ctx.__dict__))
+        except Exception as exc:
+            logger.debug("Invalid PolicyContextV1 supplied to shim, failing closed: %s", exc)
+    elif isinstance(raw_ctx, dict):
         try:
             return PolicyContextV1(**raw_ctx)
         except Exception as exc:
@@ -232,6 +236,7 @@ def _coerce_policy_context(raw_ctx: Any) -> PolicyContextV1:
     return PolicyContextV1(
         contains_itinerary_state=True,
         request_mode=RequestMode.MULTI_DOMAIN,
+        safety_class="unknown",
         producer_id=LEGACY_PRODUCER_ID,
     )
 

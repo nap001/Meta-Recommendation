@@ -105,6 +105,7 @@ def _confirmation_request(
         policy_context=PolicyContextV1(
             contains_itinerary_state=False,
             request_mode=RequestMode.SINGLE_DOMAIN,
+            producer_id="confirmation_context.v1",
         ),
     )
 

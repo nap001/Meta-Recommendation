@@ -107,7 +107,11 @@ def _make_text_request(mode: RoutingMode = RoutingMode.BASELINE) -> LLMRequestV1
         response_contract=ResponseContractV1(kind=ResponseKind.TEXT),
         routing_policy=routing,
         budget=BudgetConfigV1(deadline_ms=5000, max_physical_attempts=3, max_cost_usd=1.0),
-        policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
+        policy_context=PolicyContextV1(
+            contains_itinerary_state=False,
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            producer_id="summary_safety_context.v1",
+        ),
     )
 
 
@@ -135,7 +139,11 @@ def _make_confirmation_request() -> LLMRequestV1:
         ),
         routing_policy=routing,
         budget=BudgetConfigV1(deadline_ms=5000, max_physical_attempts=3, max_cost_usd=1.0),
-        policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
+        policy_context=PolicyContextV1(
+            contains_itinerary_state=False,
+            request_mode=RequestMode.SINGLE_DOMAIN,
+            producer_id="confirmation_context.v1",
+        ),
     )
 
 
