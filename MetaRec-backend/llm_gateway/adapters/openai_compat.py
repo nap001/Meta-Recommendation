@@ -9,6 +9,7 @@ visibly instead of silently routing to the wrong endpoint.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, List, Optional
 import httpx
 
@@ -35,7 +36,7 @@ if "proxies" not in httpx.Client.__init__.__code__.co_varnames:
 
 from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
+from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
 from llm_gateway.constants import (
     DEFAULT_AZURE_API_VERSION,
     DEFAULT_GROQ_BASE_URL,
@@ -53,6 +54,28 @@ from llm_gateway.errors import (
     ProviderError,
     TransportError,
 )
+
+
+# Prefer the SDK's structured status; fall back to a standalone 4xx/5xx token in the
+# message. The lookbehind/lookahead keep numbers such as "gpt-5000" or "4,500" from
+# being mistaken for an HTTP status.
+_ERROR_CODE_PREFIX_RE = re.compile(r"error code:\s*([45]\d\d)")
+_STANDALONE_STATUS_RE = re.compile(r"(?<![\w.,-])([45]\d\d)(?![\w.,-])")
+
+
+def _extract_http_status(exc: Exception, exc_str: str) -> Optional[int]:
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int) and not isinstance(status, bool):
+        return status
+    match = _ERROR_CODE_PREFIX_RE.search(exc_str) or _STANDALONE_STATUS_RE.search(exc_str)
+    return int(match.group(1)) if match else None
+
+
+def _is_unsupported_tools_error(message_lower: str) -> bool:
+    return ("tool" in message_lower or "function call" in message_lower) and any(
+        term in message_lower
+        for term in ("unsupported", "does not support", "not supported", "not available", "unknown parameter")
+    )
 
 
 class OpenAICompatibleAdapter(BaseLLMAdapter):
@@ -204,15 +227,49 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         )
 
     def _handle_exception(self, exc: Exception) -> Exception:
+        if isinstance(exc, (TransportError, CompatibilityError, ProviderError)):
+            return exc
         exc_str = str(exc).lower()
-        if "rate limit" in exc_str or "429" in exc_str:
-            return TransportError(GatewayErrorCode.RATE_LIMITED.value, f"Provider rate limit exceeded: {exc}", retryable=True)
+        status = _extract_http_status(exc, exc_str)
+
+        resp_headers = getattr(getattr(exc, "response", None), "headers", None)
+        retry_after = parse_retry_after_seconds(resp_headers)
+
+        # Structured status first: a 400 that merely mentions "500" must not be a 5xx retry.
+        if status == 429:
+            return TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                f"Provider rate limit exceeded: {exc}",
+                retryable=True,
+                retry_after_seconds=retry_after,
+                http_status=429,
+            )
+        if status == 408:
+            return TransportError(GatewayErrorCode.TIMEOUT.value, f"Provider request timed out: {exc}", retryable=True, http_status=408)
+        if status is not None and status >= 500:
+            return TransportError(GatewayErrorCode.PROVIDER_5XX.value, f"Provider 5xx server error: {exc}", retryable=True, http_status=status)
+        if status in (401, 403):
+            return ProviderError(GatewayErrorCode.AUTH_FAILED.value, f"Provider authentication failed: {exc}", retryable=False)
+
+        if "rate limit" in exc_str:
+            return TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                f"Provider rate limit exceeded: {exc}",
+                retryable=True,
+                retry_after_seconds=retry_after,
+            )
         if "timeout" in exc_str or "timed out" in exc_str:
             return TransportError(GatewayErrorCode.TIMEOUT.value, f"Provider request timed out: {exc}", retryable=True)
-        if "connection error" in exc_str or "connect" in exc_str:
+        if "connection error" in exc_str or "connection reset" in exc_str or isinstance(
+            exc, (httpx.NetworkError, httpx.RemoteProtocolError, ConnectionError)
+        ):
             return TransportError(GatewayErrorCode.CONNECT_ERROR.value, f"Provider connection error: {exc}", retryable=True)
-        if "500" in exc_str or "502" in exc_str or "503" in exc_str or "504" in exc_str:
-            return TransportError(GatewayErrorCode.PROVIDER_5XX.value, f"Provider 5xx server error: {exc}", retryable=True)
+        if _is_unsupported_tools_error(exc_str):
+            return CompatibilityError(
+                GatewayErrorCode.UNSUPPORTED_TOOLS.value,
+                f"Provider does not support the supplied tools: {exc}",
+                retryable=True,
+            )
         if "response_format" in exc_str and any(
             term in exc_str
             for term in ("unsupported", "does not support", "not supported", "invalid", "unknown", "unrecognized", "json_object")
@@ -224,8 +281,10 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             )
         if "unsupported" in exc_str or "does not support" in exc_str or "not supported" in exc_str or "extra_body" in exc_str:
             return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"Parameter incompatible with provider: {exc}", retryable=True)
-        if "authentication" in exc_str or "401" in exc_str or "403" in exc_str:
+        if "authentication" in exc_str:
             return ProviderError(GatewayErrorCode.AUTH_FAILED.value, f"Provider authentication failed: {exc}", retryable=False)
+        if status is not None and 400 <= status < 500:
+            return ProviderError(GatewayErrorCode.PROVIDER_4XX.value, f"Provider rejected the request ({status}): {exc}", retryable=False)
 
         return ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, f"Provider invocation error: {exc}", retryable=False)
 

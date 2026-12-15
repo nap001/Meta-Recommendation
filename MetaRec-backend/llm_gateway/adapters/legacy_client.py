@@ -27,7 +27,7 @@ import contextvars
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
+from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
 from llm_gateway.constants import GatewayErrorCode, HTTP_STATUS_OK
 from llm_gateway.contracts import LLMRequestV1, RouteV1
 from llm_gateway.errors import CompatibilityError, ProviderError, TransportError
@@ -184,7 +184,18 @@ class LegacyClientAdapter(BaseLLMAdapter):
 
         code = classify_transport_error(exc)
         if code is not None:
-            return TransportError(code, f"Transport failure ({type(exc).__name__})", retryable=True)
+            retry_after = (
+                parse_retry_after_seconds(getattr(getattr(exc, "response", None), "headers", None))
+                if code == GatewayErrorCode.RATE_LIMITED.value
+                else None
+            )
+            return TransportError(
+                code,
+                f"Transport failure ({type(exc).__name__})",
+                retryable=True,
+                retry_after_seconds=retry_after,
+                http_status=getattr(exc, "status_code", None),
+            )
         return exc
 
     def _accept(self, response: Any, route: RouteV1) -> RawAdapterResponse:

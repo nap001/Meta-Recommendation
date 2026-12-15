@@ -396,6 +396,10 @@ def run_attempt_loop_sync(
                 attempts.append(attempt)
                 last_error = exc
                 retry_kind = AttemptKind.COMPATIBILITY_RETRY
+                if exc.code == GatewayErrorCode.UNSUPPORTED_TOOLS.value:
+                    # Dropping tools would change request semantics (and the WP7 scope), so there is
+                    # no same-route adaptation: leave this route and let the ladder try the next one.
+                    break
                 exc_lower = str(exc).lower()
                 if (
                     exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
@@ -460,7 +464,8 @@ def run_attempt_loop_sync(
 
             except Exception as exc:
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
-                pe = ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
+                # Keep the adapter's stable taxonomy code (auth_failed, provider_4xx, ...).
+                pe = exc if isinstance(exc, ProviderError) else ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     AttemptOutcome.PROVIDER_ERROR, error=pe
@@ -690,6 +695,10 @@ async def run_attempt_loop_async(
                 attempts.append(attempt)
                 last_error = exc
                 retry_kind = AttemptKind.COMPATIBILITY_RETRY
+                if exc.code == GatewayErrorCode.UNSUPPORTED_TOOLS.value:
+                    # Dropping tools would change request semantics (and the WP7 scope), so there is
+                    # no same-route adaptation: leave this route and let the ladder try the next one.
+                    break
                 exc_lower = str(exc).lower()
                 if (
                     exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
@@ -754,7 +763,8 @@ async def run_attempt_loop_async(
 
             except Exception as exc:
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
-                pe = ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
+                # Keep the adapter's stable taxonomy code (auth_failed, provider_4xx, ...).
+                pe = exc if isinstance(exc, ProviderError) else ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     AttemptOutcome.PROVIDER_ERROR, error=pe

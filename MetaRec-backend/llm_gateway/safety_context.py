@@ -113,6 +113,7 @@ def build_summary_safety_context(
     has_itinerary = False
     has_multi_domain = False
     has_unknown = False
+    seen_domains: set[str] = set()
 
     for msg in messages:
         if not isinstance(msg, dict):
@@ -135,6 +136,15 @@ def build_summary_safety_context(
             has_multi_domain = True
         elif metadata.get("domain") == "unknown":
             has_unknown = True
+        else:
+            raw_domain = metadata.get("domain")
+            if isinstance(raw_domain, str):
+                norm_domain = raw_domain.strip().lower()
+                if norm_domain and norm_domain not in {"recommendation", "general", "chat"}:
+                    seen_domains.add(norm_domain)
+
+    if len(seen_domains) > 1:
+        has_multi_domain = True
 
     if has_unknown:
         return {

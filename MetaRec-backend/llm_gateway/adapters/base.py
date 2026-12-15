@@ -3,10 +3,49 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import math
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from llm_gateway.contracts import LLMRequestV1, RouteV1
+
+
+def parse_retry_after_seconds(headers: Any) -> Optional[float]:
+    """Extract non-negative ``Retry-After`` seconds from HTTP headers, if present."""
+    if headers is None:
+        return None
+    raw: Any = None
+    if hasattr(headers, "get"):
+        raw = headers.get("retry-after")
+        if raw is None:
+            raw = headers.get("Retry-After")
+    if raw is None and hasattr(headers, "items"):
+        for k, v in headers.items():
+            if isinstance(k, str) and k.lower() == "retry-after":
+                raw = v
+                break
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+        if math.isfinite(seconds) and seconds >= 0.0:
+            return seconds
+        return None
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, delta)
+    except Exception:
+        return None
 
 
 class RawAdapterResponse(BaseModel):

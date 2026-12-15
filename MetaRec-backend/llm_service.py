@@ -499,6 +499,7 @@ async def _invoke_managed_summary(
     model: str,
     system_prompt: str,
     user_prompt: str,
+    policy_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[str]:
     from llm_compat import _adapt_request_from_error, prepare_chat_completion_request
     from llm_gateway.adapters.legacy_client import LegacyClientAdapter, bind_legacy_adapter
@@ -531,12 +532,15 @@ async def _invoke_managed_summary(
         ],
         temperature=0.3,
     )
+    meta_fields: Dict[str, Any] = {
+        "policy_tag": POLICY_TAG_CONVERSATION_SUMMARY,
+        "response_contract": contract,
+    }
+    if policy_context is not None:
+        meta_fields["policy_context"] = policy_context
     request = build_legacy_request(
         wire,
-        meta_fields={
-            "policy_tag": POLICY_TAG_CONVERSATION_SUMMARY,
-            "response_contract": contract,
-        },
+        meta_fields=meta_fields,
     )
     hook = create_wp5_external_validation_hook(registry=ValidatorRegistry())
     engine = get_legacy_shim_engine()
@@ -558,6 +562,7 @@ async def summarize_conversation(
     prior_summary: str,
     new_turns: str,
     model: str = LLM_MODEL,
+    policy_context: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Fold new (rolled-out) turns into a running conversation summary.
 
@@ -579,7 +584,13 @@ async def summarize_conversation(
         f"New turns:\n{new_turns}\n\nUpdated summary:"
     )
     try:
-        summary = await _invoke_managed_summary(client, model, system_prompt, user_prompt)
+        summary = await _invoke_managed_summary(
+            client,
+            model,
+            system_prompt,
+            user_prompt,
+            policy_context=policy_context,
+        )
         return summary or prior_summary
     except Exception as exc:  # noqa: BLE001 - summary is best-effort
         print(f"[llm_service] summarize_conversation failed: {exc}")

@@ -3889,12 +3889,16 @@ class MetaRecService:
             from llm_service import summarize_conversation
             from business_repositories import conversation_repository
 
+            safety_context = getattr(summary_update, "safety_context", None)
             async with self._usage_scope(user_id=user_id, conversation_id=session_id, task_id=None):
+                summary_kwargs: Dict[str, Any] = {"model": self.llm_model}
+                if safety_context is not None:
+                    summary_kwargs["policy_context"] = safety_context
                 new_summary = await summarize_conversation(
                     self.async_client,
                     summary_update.prior_summary,
                     summary_update.new_turns_text,
-                    model=self.llm_model,
+                    **summary_kwargs,
                 )
             if new_summary:
                 await conversation_repository.update_conversation_context_summary(

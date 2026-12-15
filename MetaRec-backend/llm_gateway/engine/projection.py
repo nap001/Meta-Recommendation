@@ -53,7 +53,7 @@ def build_tool_projection(
     request: LLMRequestV1, route: RouteV1
 ) -> Tuple[Optional[LLMToolProjectionV1], Dict[str, str]]:
     """Build internal LLMToolProjectionV1 enforcing monotonic WP7 tool catalog scoping (WP5 L226-234)."""
-    if not request.tools or not request.tools.tools:
+    if not request.tools:
         return None, {}
     excluded_names = set(request.tools.excluded) if request.tools.excluded else set()
     taken = {t.name for t in request.tools.tools}
@@ -151,7 +151,7 @@ def project_prompt_embedded_tools(
                     tool_bullet_match = re.match(r"^\s*\d+[\)\.]\s*([a-zA-Z0-9_\.-]+)", line)
                     if tool_bullet_match:
                         t_name = tool_bullet_match.group(1).rstrip(":")
-                        if t_name in excluded_names or (allowed_source_names and t_name not in allowed_source_names):
+                        if t_name in excluded_names or t_name not in allowed_source_names:
                             modified = True
                             continue
                     elif any(ex in line for ex in excluded_names):
@@ -239,7 +239,9 @@ def normalize_request_kwargs(
 
     # Native tools wire argument
     if projection is not None:
-        if provider_cap is None or provider_cap.features.supports_tools:
+        # An outage fixture can exclude every tool. Providers reject `tools: []` and a
+        # `tool_choice` with no tools, so send neither in that case.
+        if projection.definitions and (provider_cap is None or provider_cap.features.supports_tools):
             kwargs["tools"] = [
                 {
                     "type": "function",
@@ -252,7 +254,7 @@ def normalize_request_kwargs(
                 for d in projection.definitions
             ]
 
-        if request.tool_choice:
+        if request.tool_choice and "tools" in kwargs:
             if isinstance(request.tool_choice, str):
                 kwargs["tool_choice"] = request.tool_choice
             elif isinstance(request.tool_choice, dict):

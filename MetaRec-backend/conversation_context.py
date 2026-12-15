@@ -285,6 +285,7 @@ class SummaryUpdate:
     prior_summary: str
     new_turns_text: str
     new_watermark_id: Optional[str]
+    safety_context: Optional[Dict[str, Any]] = None
 
 
 def compute_summary_update(
@@ -328,10 +329,19 @@ def compute_summary_update(
     lines = [line for line in (render_message(m) for m in new_older) if line]
     if not lines:
         return None
+    from llm_gateway.safety_context import build_summary_safety_context
+
+    # Inspect all rolled-out turns (`older`) plus persisted conversation metadata
+    # before flattening to text, so prior itinerary taint in the branch is preserved.
+    safety_context = build_summary_safety_context(
+        older,
+        conversation_metadata=metadata,
+    )
     return SummaryUpdate(
         prior_summary=prior_summary,
         new_turns_text="\n".join(lines),
         new_watermark_id=_message_id(new_older[-1]),
+        safety_context=safety_context,
     )
 
 

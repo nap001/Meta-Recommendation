@@ -9,7 +9,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 import httpx
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
+from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
 from llm_gateway.constants import (
     AUTH_HTTP_STATUSES,
     DEFAULT_ANTHROPIC_BASE_URL,
@@ -239,7 +239,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             raw_response=data,
         )
 
-    def _handle_http_error(self, status_code: int, error_data: Any) -> Exception:
+    def _handle_http_error(self, status_code: int, error_data: Any, headers: Any = None) -> Exception:
         msg = ""
         err_type = ""
         if isinstance(error_data, dict):
@@ -254,12 +254,26 @@ class AnthropicAdapter(BaseLLMAdapter):
 
         msg_lower = msg.lower()
         if status_code == HTTP_STATUS_TOO_MANY_REQUESTS or "rate_limit" in err_type or "rate_limit" in msg_lower:
-            return TransportError(GatewayErrorCode.RATE_LIMITED.value, f"Anthropic rate limit exceeded: {msg}", retryable=True)
+            return TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                f"Anthropic rate limit exceeded: {msg}",
+                retryable=True,
+                retry_after_seconds=parse_retry_after_seconds(headers),
+                http_status=status_code,
+            )
         if status_code in RETRYABLE_HTTP_STATUSES or "overloaded" in msg_lower or "overloaded_error" in err_type:
             return TransportError(GatewayErrorCode.PROVIDER_5XX.value, f"Anthropic server/overload error ({status_code}): {msg}", retryable=True)
         if status_code in AUTH_HTTP_STATUSES or "authentication" in err_type or "permission" in err_type:
             return ProviderError(GatewayErrorCode.AUTH_FAILED.value, f"Anthropic authentication failed ({status_code}): {msg}", retryable=False)
         if status_code == HTTP_STATUS_BAD_REQUEST:
+            if "tool" in msg_lower and any(
+                term in msg_lower for term in ("unsupported", "does not support", "not supported", "not available")
+            ):
+                return CompatibilityError(
+                    GatewayErrorCode.UNSUPPORTED_TOOLS.value,
+                    f"Anthropic tools incompatible: {msg}",
+                    retryable=True,
+                )
             if "unsupported" in msg_lower or "unknown parameter" in msg_lower or "invalid_request_error" in err_type:
                 return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"Anthropic parameter error: {msg}", retryable=True)
             return ProviderError(GatewayErrorCode.INVALID_REQUEST.value, f"Anthropic bad request (400): {msg}", retryable=False)
@@ -271,14 +285,14 @@ class AnthropicAdapter(BaseLLMAdapter):
             return exc
         if isinstance(exc, httpx.TimeoutException):
             return TransportError(GatewayErrorCode.TIMEOUT.value, f"Anthropic request timed out: {exc}", retryable=True)
-        if isinstance(exc, httpx.ConnectError):
+        if isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError, ConnectionError)):
             return TransportError(GatewayErrorCode.CONNECT_ERROR.value, f"Anthropic connection error: {exc}", retryable=True)
         if isinstance(exc, httpx.HTTPStatusError):
             try:
                 err_body = exc.response.json()
             except Exception:
                 err_body = exc.response.text
-            return self._handle_http_error(exc.response.status_code, err_body)
+            return self._handle_http_error(exc.response.status_code, err_body, headers=exc.response.headers)
         return ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, f"Anthropic unexpected error: {exc}", retryable=False)
 
     def execute(self, request: LLMRequestV1, route: RouteV1, normalized_kwargs: Dict[str, Any]) -> RawAdapterResponse:
@@ -296,7 +310,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                     err_json = resp.json()
                 except Exception:
                     err_json = resp.text
-                raise self._handle_http_error(resp.status_code, err_json)
+                raise self._handle_http_error(resp.status_code, err_json, headers=resp.headers)
             return self._parse_anthropic_response(resp.json(), route.model_id)
         except Exception as exc:
             raise self._handle_exception(exc) from exc
@@ -318,7 +332,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                     err_json = resp.json()
                 except Exception:
                     err_json = resp.text
-                raise self._handle_http_error(resp.status_code, err_json)
+                raise self._handle_http_error(resp.status_code, err_json, headers=resp.headers)
             return self._parse_anthropic_response(resp.json(), route.model_id)
         except Exception as exc:
             raise self._handle_exception(exc) from exc
@@ -338,7 +352,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     resp.read()
-                    raise self._handle_http_error(resp.status_code, resp.text)
+                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
                 for line in resp.iter_lines():
                     if line.startswith("data: "):
                         raw_data = line[len("data: ") :].strip()
@@ -369,7 +383,7 @@ class AnthropicAdapter(BaseLLMAdapter):
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     await resp.aread()
-                    raise self._handle_http_error(resp.status_code, resp.text)
+                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
                 async for line in resp.aiter_lines():
                     if line.startswith("data: "):
                         raw_data = line[len("data: ") :].strip()
