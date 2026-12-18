@@ -146,7 +146,7 @@ def run_probe(model_id: str, is_dry_run: bool = False, test_async: bool = False,
 
     fallback_route = None
     if test_fallback:
-        fallback_route = RouteV1(provider_id="openai", model_id="gpt-4o-mini", policy_leg=PolicyLeg.FALLBACK)
+        fallback_route = RouteV1(provider_id="openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.FALLBACK)
 
     req = build_test_request(model_id=model_id, fallback_route=fallback_route)
 
@@ -196,7 +196,7 @@ def run_probe(model_id: str, is_dry_run: bool = False, test_async: bool = False,
 
 def main():
     parser = argparse.ArgumentParser(description="Probe Anthropic Claude via WP5 LLM Gateway.")
-    parser.add_argument("--model", default="claude-3-5-haiku-20241022", help="Claude model ID to test")
+    parser.add_argument("--model", default="claude-haiku-5-5", help="Claude model ID to test")
     parser.add_argument("--dry-run", action="store_true", help="Run without live network calls using fake adapter")
     parser.add_argument("--async", dest="test_async", action="store_true", help="Test async execution path")
     parser.add_argument("--test-fallback", action="store_true", help="Simulate outage and fallback ladder")

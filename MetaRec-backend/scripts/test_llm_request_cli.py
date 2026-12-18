@@ -17,7 +17,7 @@ Usage Examples:
     python scripts/test_llm_request_cli.py --list-presets
 
     # Run a preset live against Groq (default configured provider in .env)
-    python scripts/test_llm_request_cli.py --preset minimal_text --provider groq --model llama-3.3-70b-versatile
+    python scripts/test_llm_request_cli.py --preset minimal_text --provider groq --model openai/gpt-oss-120b
 
     # Run streaming live against Groq
     python scripts/test_llm_request_cli.py --preset streaming_token_delta --provider groq --stream
@@ -161,11 +161,11 @@ def _default_live_provider_and_model() -> Tuple[str, str]:
             model = "openai/gpt-oss-120b"
         return ProviderId.GROQ.value, model
     if openai_key and not openai_key.startswith("Some ") and not azure_ep:
-        return ProviderId.OPENAI.value, "gpt-6-mini"
+        return ProviderId.OPENAI.value, "gpt-6-luna"
     if azure_ep and not azure_ep.startswith("Some ") and (os.getenv("AZURE_OPENAI_API_KEY") or openai_key):
-        return ProviderId.AZURE_OPENAI.value, "gpt-6-mini"
+        return ProviderId.AZURE_OPENAI.value, "gpt-6-luna"
     if anthropic_key and not anthropic_key.startswith("Some "):
-        return ProviderId.ANTHROPIC.value, "claude-3-5-haiku-20241022"
+        return ProviderId.ANTHROPIC.value, "claude-haiku-5-5"
     return ProviderId.GROQ.value, "openai/gpt-oss-120b"
 
 
@@ -317,7 +317,14 @@ def _default_cheap_model(prov: str, fallback_mod: str) -> str:
     env_cheap = (os.getenv("LLM_CHEAP_MODEL") or "").strip()
     if env_cheap:
         return env_cheap
-    return "openai/gpt-oss-20b" if prov == "groq" else fallback_mod
+    cheap_defaults = {
+        ProviderId.GROQ.value: "openai/gpt-oss-20b",
+        ProviderId.OPENAI.value: "gpt-6-luna",
+        ProviderId.OPENAI_BASE.value: "gpt-6-luna",
+        ProviderId.AZURE_OPENAI.value: "gpt-6-luna",
+        ProviderId.ANTHROPIC.value: "claude-haiku-5-5",
+    }
+    return cheap_defaults.get(prov, fallback_mod)
 
 
 def _build_presets() -> List[PresetDefinition]:
@@ -817,8 +824,8 @@ def _build_presets() -> List[PresetDefinition]:
                     ),
                     baseline_route=RouteV1(provider_id=prov, model_id=mod, policy_leg=PolicyLeg.BASELINE),
                     fallback_routes=[
-                        RouteV1(provider_id="openai", model_id="gpt-6-mini", policy_leg=PolicyLeg.FALLBACK),
-                        RouteV1(provider_id="anthropic", model_id="claude-3-5-haiku-20241022", policy_leg=PolicyLeg.FALLBACK),
+                        RouteV1(provider_id="openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.FALLBACK),
+                        RouteV1(provider_id="anthropic", model_id="claude-haiku-5-5", policy_leg=PolicyLeg.FALLBACK),
                     ],
                 ),
                 policy_context=PolicyContextV1(
@@ -858,7 +865,7 @@ def _build_presets() -> List[PresetDefinition]:
         PresetDefinition(
             preset_id="reasoning_model_adaptation",
             category="D. Provider-Specific & Streaming",
-            title="Reasoning Model Wire Projection (o3 / o3-mini / fake-reasoning)",
+            title="Reasoning Model Wire Projection (gpt-6.2-sol / fake-reasoning)",
             description="Targets a reasoning model (is_reasoning_model=True): gateway automatically strips temperature and maps max_output_tokens to extra_body.max_completion_tokens.",
             builder=lambda prov, mod: LLMRequestV1(
                 request_id=f"req-reasoning-{uuid.uuid4().hex[:8]}",
@@ -871,7 +878,7 @@ def _build_presets() -> List[PresetDefinition]:
                     mode=RoutingMode.BASELINE,
                     baseline_route=RouteV1(
                         provider_id="openai" if prov not in ("openai", "azure_openai", "fake_provider") else prov,
-                        model_id="o3-mini" if prov != "fake_provider" else "fake-reasoning",
+                        model_id="gpt-6.2-sol" if prov != "fake_provider" else "fake-reasoning",
                         policy_leg=PolicyLeg.BASELINE,
                     ),
                     fallback_routes=[RouteV1(provider_id=prov, model_id=mod, policy_leg=PolicyLeg.FALLBACK)],
@@ -885,7 +892,7 @@ def _build_presets() -> List[PresetDefinition]:
         PresetDefinition(
             preset_id="anthropic_messages_translation",
             category="D. Provider-Specific & Streaming",
-            title="Anthropic Messages API Wire Translation (Claude 3.5 Haiku)",
+            title="Anthropic Messages API Wire Translation (Claude Haiku 5.5)",
             description="Routes to AnthropicAdapter (extracts system/developer messages to top-level system field, consolidates consecutive user turns).",
             builder=lambda prov, mod: LLMRequestV1(
                 request_id=f"req-anthropic-{uuid.uuid4().hex[:8]}",
@@ -901,7 +908,7 @@ def _build_presets() -> List[PresetDefinition]:
                     mode=RoutingMode.BASELINE,
                     baseline_route=RouteV1(
                         provider_id=ProviderId.ANTHROPIC.value,
-                        model_id="claude-3-5-haiku-20241022",
+                        model_id="claude-haiku-5-5",
                         policy_leg=PolicyLeg.BASELINE,
                     ),
                     fallback_routes=[RouteV1(provider_id=prov, model_id=mod, policy_leg=PolicyLeg.FALLBACK)],
@@ -1347,7 +1354,7 @@ def _edit_routing_policy(req: LLMRequestV1) -> LLMRequestV1:
     cheap_route = rp.cheap_route
     if chosen_mode == RoutingMode.CHEAP_FIRST or _prompt_bool("Configure a cheap_route?", cheap_route is not None):
         c_def_p = cheap_route.provider_id if cheap_route else b_prov
-        c_def_m = cheap_route.model_id if cheap_route else ("llama-3.1-8b-instant" if b_prov == "groq" else b_mod)
+        c_def_m = cheap_route.model_id if cheap_route else _default_cheap_model(b_prov, b_mod)
         c_prov, c_mod = _select_provider_and_model("Cheap Route", c_def_p, c_def_m)
         cheap_route = RouteV1(provider_id=c_prov, model_id=c_mod, policy_leg=PolicyLeg.CHEAP)
     else:
@@ -1357,7 +1364,7 @@ def _edit_routing_policy(req: LLMRequestV1) -> LLMRequestV1:
     if _prompt_bool(f"Modify fallback_routes? (currently {len(fallback_routes)} configured)", False):
         fallback_routes = []
         while _prompt_bool("Add a fallback route to the ladder?", len(fallback_routes) == 0):
-            f_prov, f_mod = _select_provider_and_model(f"Fallback Route #{len(fallback_routes) + 1}", "openai", "gpt-4o-mini")
+            f_prov, f_mod = _select_provider_and_model(f"Fallback Route #{len(fallback_routes) + 1}", "openai", "gpt-6-luna")
             fallback_routes.append(RouteV1(provider_id=f_prov, model_id=f_mod, policy_leg=PolicyLeg.FALLBACK))
 
     allowed_ids = list(rp.allowed_provider_ids)
@@ -1750,7 +1757,7 @@ def main() -> int:
     parser.add_argument("--list-presets", action="store_true", help="List all discovered LLMRequestV1 test presets and exit")
     parser.add_argument("--preset", type=str, default=None, help="Preset ID to run (or 'all' to run all presets)")
     parser.add_argument("--provider", type=str, default=None, help="Override baseline provider_id (e.g. groq, openai, azure_openai, anthropic)")
-    parser.add_argument("--model", type=str, default=None, help="Override baseline model_id (e.g. llama-3.3-70b-versatile)")
+    parser.add_argument("--model", type=str, default=None, help="Override baseline model_id (e.g. openai/gpt-oss-120b, gpt-6-luna)")
     parser.add_argument(
         "--exec-mode",
         choices=[m for m, _ in EXECUTION_MODES],

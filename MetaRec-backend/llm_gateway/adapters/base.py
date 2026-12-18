@@ -51,6 +51,54 @@ _RESPONSE_FORMAT_UNSUPPORTED_CODES = frozenset({
     "invalid_value",
 })
 
+_QUOTA_EXHAUSTED_TOKENS = frozenset({
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "billing_hard_limit_reached",
+    "quota_exceeded",
+    "exceeded_current_quota",
+})
+
+_QUOTA_EXHAUSTED_PHRASES = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "billing_hard_limit_reached",
+    "no credits remaining",
+    "exceeded your current quota",
+    "credit balance is too low",
+)
+
+
+def is_quota_exhausted_error(
+    exc: Optional[BaseException] = None,
+    *,
+    error_data: Any = None,
+    message: Optional[str] = None,
+) -> bool:
+    """Return True when an HTTP 429 indicates billing/credit exhaustion rather than a transient rate limit.
+
+    OpenAI and OpenAI-compatible endpoints return HTTP 429 for both transient RPM/TPM throttling
+    and permanent account billing failures (e.g. ``type='insufficient_quota'``,
+    ``code='credit_balance_exhausted'``). Billing exhaustion will never succeed on same-route
+    backoff retries and should fail over immediately as a non-retryable ``ProviderError``.
+    """
+    body = error_data if error_data is not None else getattr(exc, "body", None)
+    err_obj: Optional[Dict[str, Any]] = None
+    if isinstance(body, dict):
+        nested = body.get("error")
+        err_obj = nested if isinstance(nested, dict) else body
+
+    err_type = str((err_obj.get("type") if err_obj else None) or getattr(exc, "type", None) or "").strip().lower()
+    err_code = str((err_obj.get("code") if err_obj else None) or getattr(exc, "code", None) or "").strip().lower()
+    err_msg = str((err_obj.get("message") if err_obj else None) or "").strip().lower()
+
+    if err_type in _QUOTA_EXHAUSTED_TOKENS or err_code in _QUOTA_EXHAUSTED_TOKENS:
+        return True
+
+    text_parts = [p for p in (message, err_msg, str(exc) if exc is not None else None) if p]
+    text = " ".join(text_parts).lower()
+    return any(phrase in text for phrase in _QUOTA_EXHAUSTED_PHRASES)
+
 
 def is_unsupported_response_format_error(
     exc: Optional[BaseException] = None,

@@ -39,6 +39,7 @@ from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
 from llm_gateway.adapters.base import (
     BaseLLMAdapter,
     RawAdapterResponse,
+    is_quota_exhausted_error,
     is_unsupported_response_format_error,
     parse_retry_after_seconds,
 )
@@ -242,6 +243,12 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
 
         # Structured status first: a 400 that merely mentions "500" must not be a 5xx retry.
         if status == 429:
+            if is_quota_exhausted_error(exc, message=exc_str):
+                return ProviderError(
+                    GatewayErrorCode.PROVIDER_4XX.value,
+                    f"Provider quota or credit balance exhausted: {exc}",
+                    retryable=False,
+                )
             return TransportError(
                 GatewayErrorCode.RATE_LIMITED.value,
                 f"Provider rate limit exceeded: {exc}",

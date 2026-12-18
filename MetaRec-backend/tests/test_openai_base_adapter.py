@@ -58,7 +58,7 @@ def test_openai_base_adapter_defaults_and_headers():
 
 def test_openai_base_adapter_formatting():
     adapter = OpenAIBaseAdapter(api_key="sk-test")
-    route = RouteV1(provider_id="openai_base", model_id="o3-mini", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="openai_base", model_id="gpt-6.2-sol", policy_leg=PolicyLeg.BASELINE)
 
     req = LLMRequestV1(
         request_id="req-openai-base-format",
@@ -74,13 +74,13 @@ def test_openai_base_adapter_formatting():
     )
 
     normalized_kwargs = {
-        "model": "o3-mini",
+        "model": "gpt-6.2-sol",
         "messages": [{"role": "user", "content": "Summarize the plan"}],
         "extra_body": {"max_completion_tokens": 500},
     }
 
     payload = adapter._format_payload(req, route, normalized_kwargs)
-    assert payload["model"] == "o3-mini"
+    assert payload["model"] == "gpt-6.2-sol"
     assert payload["max_completion_tokens"] == 500
     assert "extra_body" not in payload
     assert len(payload["messages"]) == 1
@@ -92,7 +92,7 @@ def test_openai_base_adapter_response_parsing():
         "id": "chatcmpl-test999",
         "object": "chat.completion",
         "created": 1720000000,
-        "model": "gpt-4o-mini",
+        "model": "gpt-6-luna",
         "choices": [
             {
                 "index": 0,
@@ -120,7 +120,7 @@ def test_openai_base_adapter_response_parsing():
         },
     }
 
-    parsed = adapter._parse_response(sample_json, "gpt-4o-mini")
+    parsed = adapter._parse_response(sample_json, "gpt-6-luna")
     assert parsed.text == "Here is your requested itinerary summary."
     assert parsed.prompt_tokens == 80
     assert parsed.completion_tokens == 30
@@ -165,7 +165,7 @@ def test_openai_base_mock_execute_sync():
         assert request.url == "https://api.openai.com/v1/chat/completions"
         assert request.headers["Authorization"] == "Bearer test-sk-key"
         body = json.loads(request.content)
-        assert body["model"] == "gpt-4o-mini"
+        assert body["model"] == "gpt-6-luna"
         assert body["messages"][0]["content"] == "Hello OpenAI Base"
 
         return httpx.Response(
@@ -173,7 +173,7 @@ def test_openai_base_mock_execute_sync():
             json={
                 "id": "chatcmpl-sync-001",
                 "object": "chat.completion",
-                "model": "gpt-4o-mini",
+                "model": "gpt-6-luna",
                 "choices": [
                     {
                         "message": {
@@ -189,7 +189,7 @@ def test_openai_base_mock_execute_sync():
     mock_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
     adapter = OpenAIBaseAdapter(api_key="test-sk-key", http_client=mock_client)
 
-    route = RouteV1(provider_id="openai_base", model_id="gpt-4o-mini", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="openai_base", model_id="gpt-6-luna", policy_leg=PolicyLeg.BASELINE)
     req = LLMRequestV1(
         request_id="req-sync-base-test",
         policy_tag="conversation.summary",
@@ -201,7 +201,7 @@ def test_openai_base_mock_execute_sync():
         policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
     )
 
-    resp = adapter.execute(req, route, {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Hello OpenAI Base"}]})
+    resp = adapter.execute(req, route, {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "Hello OpenAI Base"}]})
     assert resp.text == "Sync response from OpenAI Base adapter."
     assert resp.prompt_tokens == 15
     assert resp.completion_tokens == 8
@@ -217,7 +217,7 @@ async def test_openai_base_mock_execute_async():
             json={
                 "id": "chatcmpl-async-002",
                 "object": "chat.completion",
-                "model": "gpt-4o-mini",
+                "model": "gpt-6-luna",
                 "choices": [
                     {
                         "message": {
@@ -233,7 +233,7 @@ async def test_openai_base_mock_execute_async():
     mock_async_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
     adapter = OpenAIBaseAdapter(api_key="test-sk-key", async_http_client=mock_async_client)
 
-    route = RouteV1(provider_id="openai_base", model_id="gpt-4o-mini", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="openai_base", model_id="gpt-6-luna", policy_leg=PolicyLeg.BASELINE)
     req = LLMRequestV1(
         request_id="req-async-base-test",
         policy_tag="conversation.summary",
@@ -245,7 +245,7 @@ async def test_openai_base_mock_execute_async():
         policy_context=PolicyContextV1(contains_itinerary_state=False, request_mode=RequestMode.SINGLE_DOMAIN),
     )
 
-    resp = await adapter.execute_async(req, route, {"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Async test"}]})
+    resp = await adapter.execute_async(req, route, {"model": "gpt-6-luna", "messages": [{"role": "user", "content": "Async test"}]})
     assert resp.text == "Async response from OpenAI Base adapter."
     assert resp.prompt_tokens == 20
     assert resp.completion_tokens == 10
@@ -279,11 +279,11 @@ def test_openai_base_gateway_fallback_ladder():
             mode=RoutingMode.BASELINE,
             baseline_route=RouteV1(
                 provider_id="openai_base",
-                model_id="gpt-6-mini",
+                model_id="gpt-6-luna",
                 policy_leg=PolicyLeg.BASELINE,
             ),
             fallback_routes=[
-                RouteV1(provider_id="azure_openai", model_id="gpt-6-mini", policy_leg=PolicyLeg.FALLBACK)
+                RouteV1(provider_id="azure_openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.FALLBACK)
             ],
         ),
         budget=BudgetConfigV1(deadline_ms=5000, max_physical_attempts=3, max_cost_usd=0.50),

@@ -46,8 +46,8 @@ def test_dynamic_registry_inheritance_and_defaults():
 
     snapshot = reg.get_pricing_snapshot("default-pricing-v1")
     assert snapshot is not None
-    assert "openai:gpt-6" in snapshot.rates
-    assert snapshot.rates["openai:gpt-6"].input_price_per_1m == 2.50
+    assert "openai:gpt-6.2-sol" in snapshot.rates
+    assert snapshot.rates["openai:gpt-6.2-sol"].input_price_per_1m == 2.00
 
 
 @pytest.mark.asyncio
@@ -175,7 +175,7 @@ async def test_dynamic_catalog_sync_graceful_fallback_on_network_error():
 
     # Capture initial state of defaults
     initial_prov_count = len(registry.list_providers())
-    initial_gpt4o_price = registry.get_pricing_snapshot("default-pricing-v1").get_price("openai", "gpt-4o")
+    initial_sol_price = registry.get_pricing_snapshot("default-pricing-v1").get_price("openai", "gpt-6.2-sol")
 
     # Should not raise exception; catches and logs warning
     await registry.fetch_and_sync_catalog("https://fake-feed.com/fail.json", http_client=mock_client)
@@ -183,7 +183,7 @@ async def test_dynamic_catalog_sync_graceful_fallback_on_network_error():
     # Defaults must be completely intact
     assert len(registry.list_providers()) == initial_prov_count
     assert registry.get_provider("openai") is not None
-    assert registry.get_pricing_snapshot("default-pricing-v1").get_price("openai", "gpt-4o") == initial_gpt4o_price
+    assert registry.get_pricing_snapshot("default-pricing-v1").get_price("openai", "gpt-6.2-sol") == initial_sol_price
 
 
 @pytest.mark.asyncio

@@ -146,7 +146,7 @@ class DynamicProviderRegistry(ProviderRegistry):
 
             is_reasoning = bool(
                 entry.get("is_reasoning_model", False)
-                or model_id.lower().startswith(("o1", "o3", "o4"))
+                or model_id.lower().startswith(("o1", "o3", "o4", "gpt-5", "gpt-6"))
             )
 
             # Strict Pydantic instantiation

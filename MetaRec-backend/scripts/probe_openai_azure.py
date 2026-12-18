@@ -224,8 +224,8 @@ def run_fallback_test(primary_prov: str, primary_model: str, fallback_prov: str,
 def main():
     parser = argparse.ArgumentParser(description="Test LLM Gateway with OpenAI, OpenAI Base, and Azure OpenAI")
     parser.add_argument("--provider", choices=["openai", "openai_base", "azure_openai", "all", "fallback"], default="all")
-    parser.add_argument("--openai-model", default="gpt-4o-mini", help="OpenAI model (default: gpt-4o-mini)")
-    parser.add_argument("--azure-model", default="gpt-4o-mini", help="Azure OpenAI deployment name (default: gpt-4o-mini)")
+    parser.add_argument("--openai-model", default="gpt-6-luna", help="OpenAI model (default: gpt-6-luna)")
+    parser.add_argument("--azure-model", default="gpt-6-luna", help="Azure OpenAI deployment name (default: gpt-6-luna)")
     parser.add_argument("--dry-run", action="store_true", help="Run without calling external network (using mock adapter)")
     parser.add_argument("--async-test", action="store_true", help="Test async invocation path")
     args = parser.parse_args()

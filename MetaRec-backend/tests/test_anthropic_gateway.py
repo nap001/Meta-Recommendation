@@ -44,14 +44,20 @@ def test_anthropic_provider_registration():
     assert anthropic_prov.adapter_kind == "anthropic"
 
     models = {m.model_id for m in anthropic_prov.models}
-    assert "claude-3-5-sonnet-20241022" in models
-    assert "claude-3-5-haiku-20241022" in models
-    assert "claude-3-opus-20240229" not in models
-    assert "claude-3-haiku-20240307" not in models
+    assert "claude-opus-5-5" in models
+    assert "claude-sonnet-5-5" in models
+    assert "claude-haiku-5-5" in models
+    for retired in (
+        "claude-3-5-sonnet-20241022",
+        "claude-3-5-haiku-20241022",
+        "claude-3-opus-20240229",
+        "claude-3-haiku-20240307",
+    ):
+        assert retired not in models
 
     pricing = registry.get_pricing_snapshot("default-pricing-v1")
-    cost_sonnet = pricing.calculate_cost_usd("anthropic", "claude-3-5-sonnet-20241022", 1000, 500)
-    cost_haiku = pricing.calculate_cost_usd("anthropic", "claude-3-5-haiku-20241022", 1000, 500)
+    cost_sonnet = pricing.calculate_cost_usd("anthropic", "claude-sonnet-5-5", 1000, 500)
+    cost_haiku = pricing.calculate_cost_usd("anthropic", "claude-haiku-5-5", 1000, 500)
 
     assert cost_sonnet > 0.0
     assert cost_haiku > 0.0
@@ -60,7 +66,7 @@ def test_anthropic_provider_registration():
 
 def test_anthropic_payload_formatting():
     adapter = AnthropicAdapter(api_key="test-key")
-    route = RouteV1(provider_id="anthropic", model_id="claude-3-5-sonnet-20241022", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="anthropic", model_id="claude-sonnet-5-5", policy_leg=PolicyLeg.BASELINE)
 
     req = LLMRequestV1(
         request_id="req-format-test",
@@ -98,7 +104,7 @@ def test_anthropic_payload_formatting():
 
     payload = adapter._format_anthropic_payload(req, route, {"max_tokens": 256, "temperature": 0.4})
 
-    assert payload["model"] == "claude-3-5-sonnet-20241022"
+    assert payload["model"] == "claude-sonnet-5-5"
     assert payload["max_tokens"] == 256
     assert payload["system"] == "You are a system summarizer."
     assert payload["temperature"] == 0.4
@@ -126,7 +132,7 @@ def test_anthropic_response_parsing():
         "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
         "type": "message",
         "role": "assistant",
-        "model": "claude-3-5-sonnet-20241022",
+        "model": "claude-sonnet-5-5",
         "content": [
             {"type": "text", "text": "I can help with attractions. "},
             {
@@ -143,7 +149,7 @@ def test_anthropic_response_parsing():
         },
     }
 
-    parsed = adapter._parse_anthropic_response(sample_anthropic_json, "claude-3-5-sonnet-20241022")
+    parsed = adapter._parse_anthropic_response(sample_anthropic_json, "claude-sonnet-5-5")
 
     assert parsed.text == "I can help with attractions. "
     assert parsed.prompt_tokens == 125
@@ -192,7 +198,7 @@ def test_anthropic_mock_execute_sync():
         assert request.headers["x-api-key"] == "test-claude-key"
         assert request.headers["anthropic-version"] == "2023-06-01"
         req_body = json.loads(request.content)
-        assert req_body["model"] == "claude-3-5-sonnet-20241022"
+        assert req_body["model"] == "claude-sonnet-5-5"
 
         return httpx.Response(
             200,
@@ -200,7 +206,7 @@ def test_anthropic_mock_execute_sync():
                 "id": "msg_mock_001",
                 "type": "message",
                 "role": "assistant",
-                "model": "claude-3-5-sonnet-20241022",
+                "model": "claude-sonnet-5-5",
                 "content": [{"type": "text", "text": "Claude simulated answer."}],
                 "usage": {"input_tokens": 50, "output_tokens": 15},
             },
@@ -209,7 +215,7 @@ def test_anthropic_mock_execute_sync():
     mock_client = httpx.Client(transport=httpx.MockTransport(mock_handler))
     adapter = AnthropicAdapter(api_key="test-claude-key", http_client=mock_client)
 
-    route = RouteV1(provider_id="anthropic", model_id="claude-3-5-sonnet-20241022", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="anthropic", model_id="claude-sonnet-5-5", policy_leg=PolicyLeg.BASELINE)
     req = LLMRequestV1(
         request_id="req-sync-mock",
         policy_tag="conversation.summary",
@@ -237,7 +243,7 @@ async def test_anthropic_mock_execute_async():
                 "id": "msg_async_002",
                 "type": "message",
                 "role": "assistant",
-                "model": "claude-3-5-haiku-20241022",
+                "model": "claude-haiku-5-5",
                 "content": [{"type": "text", "text": "Async Claude response."}],
                 "usage": {"input_tokens": 30, "output_tokens": 10},
             },
@@ -246,7 +252,7 @@ async def test_anthropic_mock_execute_async():
     mock_async_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler))
     adapter = AnthropicAdapter(api_key="test-claude-key", async_http_client=mock_async_client)
 
-    route = RouteV1(provider_id="anthropic", model_id="claude-3-5-haiku-20241022", policy_leg=PolicyLeg.BASELINE)
+    route = RouteV1(provider_id="anthropic", model_id="claude-haiku-5-5", policy_leg=PolicyLeg.BASELINE)
     req = LLMRequestV1(
         request_id="req-async-mock",
         policy_tag="conversation.summary",
@@ -292,11 +298,11 @@ def test_anthropic_gateway_fallback_to_openai():
             mode=RoutingMode.BASELINE,
             baseline_route=RouteV1(
                 provider_id="anthropic",
-                model_id="claude-3-5-sonnet-20241022",
+                model_id="claude-sonnet-5-5",
                 policy_leg=PolicyLeg.BASELINE,
             ),
             fallback_routes=[
-                RouteV1(provider_id="openai", model_id="gpt-6-mini", policy_leg=PolicyLeg.FALLBACK)
+                RouteV1(provider_id="openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.FALLBACK)
             ],
         ),
         budget=BudgetConfigV1(deadline_ms=6000, max_physical_attempts=3, max_cost_usd=0.50),

@@ -1369,3 +1369,179 @@ def test_safety_context_strict_validation_and_tag_producer_binding(monkeypatch):
 
     # Matching authoritative confirmation_context.v1 selects CHEAP
     assert determine_initial_route(_cheap_req("confirmation.payload", conf_ctx), now_utc=now)[1] == PolicyLeg.CHEAP
+
+
+# ── 6. Billing / Quota Exhaustion HTTP 429 vs. Transient Rate Limit & Probe Diagnostics ──
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_http_429_insufficient_quota_fails_over_immediately_without_backoff_retry(mode):
+    from openai import AsyncOpenAI, OpenAI
+
+    quota_payload = {
+        "error": {
+            "message": "You have no credits remaining. Add credits to continue using the API.",
+            "type": "insufficient_quota",
+            "param": None,
+            "code": "credit_balance_exhausted",
+        }
+    }
+    openai_calls = 0
+
+    def quota_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal openai_calls
+        openai_calls += 1
+        return httpx.Response(429, json=quota_payload, headers={"Retry-After": "10"})
+
+    compat_adapter = OpenAICompatibleAdapter(provider_id=ProviderId.OPENAI.value, api_key="sk-test")
+    if mode == "sync":
+        mock_sdk = OpenAI(
+            api_key="sk-test",
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(quota_handler)),
+        )
+        compat_adapter._get_sync_client = lambda is_azure=False, timeout_seconds=15.0: mock_sdk  # type: ignore[method-assign]
+    else:
+        mock_async_sdk = AsyncOpenAI(
+            api_key="sk-test",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(quota_handler)),
+        )
+        compat_adapter._get_async_client = lambda is_azure=False, timeout_seconds=15.0: mock_async_sdk  # type: ignore[method-assign]
+
+    fallback_adapter = FakeLLMAdapter()
+    fallback_adapter.enqueue_response(
+        ScriptedResponse(text="Recovered on Groq fallback.", prompt_tokens=10, completion_tokens=5)
+    )
+
+    clock = FakeClock()
+    engine = create_engine(clock=clock, jitter_fn=lambda _: 1.0)
+    engine.register_adapter(ProviderId.OPENAI.value, compat_adapter)
+    engine.register_adapter(ProviderId.GROQ.value, fallback_adapter)
+
+    req = _make_request(
+        routing_policy=RoutingPolicyV1(
+            mode=RoutingMode.BASELINE,
+            baseline_route=RouteV1(provider_id=ProviderId.OPENAI.value, model_id="gpt-6-luna", policy_leg=PolicyLeg.BASELINE),
+            fallback_routes=[
+                RouteV1(provider_id=ProviderId.GROQ.value, model_id="openai/gpt-oss-120b", policy_leg=PolicyLeg.FALLBACK)
+            ],
+        ),
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=4, max_cost_usd=1.0),
+    )
+
+    res = engine.invoke_llm(req) if mode == "sync" else await engine.invoke_llm_async(req)
+
+    # Non-retryable ProviderError: exactly 1 call to OpenAI, zero backoff sleep, immediate failover to Groq
+    assert openai_calls == 1
+    assert clock.sleep_history == []
+    assert res.status in (ResultStatus.SUCCEEDED, ResultStatus.DEGRADED)
+    assert res.selected_route is not None and res.selected_route.provider_id == ProviderId.GROQ.value
+    assert len(res.attempts) == 2
+    assert res.attempts[0].outcome == AttemptOutcome.PROVIDER_ERROR
+    assert res.attempts[0].error_code == GatewayErrorCode.PROVIDER_4XX.value
+    assert "credit_balance_exhausted" in (res.attempts[0].error_message or "")
+    assert res.attempts[1].outcome == AttemptOutcome.SUCCESS
+
+
+def test_http_429_transient_rate_limit_remains_retryable_in_compat_and_base_adapters():
+    from openai import RateLimitError
+
+    req_http = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+
+    # 1. Transient RPM/TPM 429 -> still retryable TransportError(rate_limited)
+    transient_body = {
+        "error": {
+            "message": "Rate limit reached for gpt-6-luna: limit 500 RPM.",
+            "type": "rate_limit_error",
+            "param": None,
+            "code": "rate_limit_exceeded",
+        }
+    }
+    resp_transient = httpx.Response(429, request=req_http, json=transient_body, headers={"Retry-After": "2"})
+    exc_transient = RateLimitError(transient_body["error"]["message"], response=resp_transient, body=transient_body["error"])
+
+    compat_transient = OpenAICompatibleAdapter(provider_id=ProviderId.OPENAI.value)._handle_exception(exc_transient)
+    assert isinstance(compat_transient, TransportError)
+    assert compat_transient.code == GatewayErrorCode.RATE_LIMITED.value
+    assert compat_transient.retryable is True
+    assert compat_transient.retry_after_seconds == 2.0
+
+    base_transient = OpenAIBaseAdapter()._handle_http_error(429, transient_body, headers={"Retry-After": "2"})
+    assert isinstance(base_transient, TransportError)
+    assert base_transient.code == GatewayErrorCode.RATE_LIMITED.value
+    assert base_transient.retryable is True
+
+    # 2. Quota/credit exhaustion 429 -> non-retryable ProviderError(provider_4xx)
+    quota_body = {
+        "error": {
+            "message": "You have no credits remaining.",
+            "type": "insufficient_quota",
+            "param": None,
+            "code": "credit_balance_exhausted",
+        }
+    }
+    resp_quota = httpx.Response(429, request=req_http, json=quota_body)
+    exc_quota = RateLimitError(quota_body["error"]["message"], response=resp_quota, body=quota_body["error"])
+
+    compat_quota = OpenAICompatibleAdapter(provider_id=ProviderId.OPENAI.value)._handle_exception(exc_quota)
+    assert isinstance(compat_quota, ProviderError)
+    assert compat_quota.code == GatewayErrorCode.PROVIDER_4XX.value
+    assert compat_quota.retryable is False
+
+    base_quota = OpenAIBaseAdapter()._handle_http_error(429, quota_body)
+    assert isinstance(base_quota, ProviderError)
+    assert base_quota.code == GatewayErrorCode.PROVIDER_4XX.value
+    assert base_quota.retryable is False
+
+
+def test_probe_providers_prints_last_attempt_error_on_attempt_budget_exhausted(monkeypatch, capsys):
+    import sys
+    import scripts.probe_providers as pp
+
+    # Simulate a retryable 429 on attempt 1 with max_physical_attempts=1 -> attempt_budget_exhausted
+    clock = FakeClock()
+    engine = create_engine(clock=clock, jitter_fn=lambda _: 0.01)
+    fake = FakeLLMAdapter()
+    fake.enqueue_response(
+        ScriptedResponse(
+            error_to_raise=TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                "Rate limit reached: 500 RPM exceeded on upstream",
+                retryable=True,
+                http_status=429,
+            )
+        )
+    )
+    engine.register_adapter(ProviderId.OPENAI.value, fake)
+
+    req = pp.build_probe_request(ProviderId.OPENAI.value, "gpt-6-luna", budget_usd=0.01, max_output_tokens=64)
+    res = engine.invoke_llm(req)
+    assert res.error is not None
+    assert res.error.code == GatewayErrorCode.ATTEMPT_BUDGET_EXHAUSTED.value
+
+    summary = pp._summarize_result(ProviderId.OPENAI.value, "gpt-6-luna", res)
+    assert summary["error_code"] == GatewayErrorCode.ATTEMPT_BUDGET_EXHAUSTED.value
+    assert summary["last_attempt_error_code"] == GatewayErrorCode.RATE_LIMITED.value
+    assert "500 RPM exceeded" in summary["last_attempt_error_msg"]
+
+    monkeypatch.setattr(pp, "check_provider_credentials", lambda _p: (True, "OPENAI_API_KEY"))
+    monkeypatch.setattr(pp, "invoke_llm", engine.invoke_llm)
+    fake.enqueue_response(
+        ScriptedResponse(
+            error_to_raise=TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                "Rate limit reached: 500 RPM exceeded on upstream",
+                retryable=True,
+                http_status=429,
+            )
+        )
+    )
+    monkeypatch.setattr(sys, "argv", ["probe_providers.py", "--provider", "openai", "--model", "gpt-6-luna"])
+    rc = pp.main()
+    captured = capsys.readouterr().out
+    assert rc == 0
+    assert "Error:  attempt_budget_exhausted: Max physical attempts (1) reached" in captured
+    assert "Last Attempt (rate_limited):" in captured
+    assert "500 RPM exceeded on upstream" in captured

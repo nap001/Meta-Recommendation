@@ -69,6 +69,7 @@ from llm_gateway import (
 from llm_gateway.adapters.fake import FakeLLMAdapter, ScriptedResponse
 from llm_gateway.constants import (
     DEFAULT_PRICING_SNAPSHOT_ID,
+    GatewayErrorCode,
     POLICY_TAG_CONVERSATION_SUMMARY,
     PRODUCER_ID_SUMMARY_SAFETY,
     ProviderId,
@@ -85,16 +86,16 @@ SUPPORTED_PROVIDERS: List[str] = [
 
 DEFAULT_PROBE_MODELS: Dict[str, str] = {
     ProviderId.GROQ.value: "openai/gpt-oss-120b",
-    ProviderId.OPENAI.value: "gpt-6-mini",
-    ProviderId.AZURE_OPENAI.value: "gpt-6-mini",
-    ProviderId.ANTHROPIC.value: "claude-3-5-haiku-20241022",
+    ProviderId.OPENAI.value: "gpt-6.1-terra",
+    ProviderId.AZURE_OPENAI.value: "gpt-6.1-terra",
+    ProviderId.ANTHROPIC.value: "claude-sonnet-5-5",
 }
 
 DEFAULT_CHEAP_MODELS: Dict[str, str] = {
     ProviderId.GROQ.value: "openai/gpt-oss-20b",
-    ProviderId.OPENAI.value: "gpt-6-mini",
-    ProviderId.AZURE_OPENAI.value: "gpt-6-mini",
-    ProviderId.ANTHROPIC.value: "claude-3-5-haiku-20241022",
+    ProviderId.OPENAI.value: "gpt-6-luna",
+    ProviderId.AZURE_OPENAI.value: "gpt-6-luna",
+    ProviderId.ANTHROPIC.value: "claude-haiku-5-5",
 }
 
 
@@ -230,6 +231,9 @@ def _summarize_result(provider_id: str, model_id: str, result: Any) -> Dict[str,
     error_code = result.error.code if result.error else ""
     error_msg = result.error.message if result.error else ""
     att = result.attempts[0] if result.attempts else None
+    last_att = result.attempts[-1] if result.attempts else None
+    last_attempt_error_code = (last_att.error_code or "") if last_att is not None else ""
+    last_attempt_error_msg = (last_att.error_message or "") if last_att is not None else ""
     selected_model = result.selected_route.model_id if result.selected_route else model_id
     selected_leg = result.selected_route.policy_leg.value if result.selected_route else ""
 
@@ -248,6 +252,8 @@ def _summarize_result(provider_id: str, model_id: str, result: Any) -> Dict[str,
         "output_preview": (output_text[:80] + "...") if len(output_text) > 80 else output_text,
         "error_code": error_code,
         "error_msg": error_msg,
+        "last_attempt_error_code": last_attempt_error_code,
+        "last_attempt_error_msg": last_attempt_error_msg,
     }
 
 
@@ -941,6 +947,12 @@ def main() -> int:
                 print(f"    Output: \"{res['output_preview']}\"")
             if res["error_code"]:
                 print(f"    Error:  {res['error_code']}: {res['error_msg']}")
+                if (
+                    res["error_code"] == GatewayErrorCode.ATTEMPT_BUDGET_EXHAUSTED.value
+                    and res.get("last_attempt_error_msg")
+                ):
+                    la_code = res.get("last_attempt_error_code") or "attempt_error"
+                    print(f"    Last Attempt ({la_code}): {res['last_attempt_error_msg']}")
         except Exception as exc:
             print(f"[ERROR] {exc}")
             results.append({

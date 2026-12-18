@@ -37,20 +37,29 @@ def test_openai_and_azure_provider_registrations():
     assert openai_prov is not None
     assert openai_prov.enabled is True
     openai_models = {m.model_id for m in openai_prov.models}
-    assert "gpt-6" in openai_models
-    assert "gpt-6-mini" in openai_models
+    assert {"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini"}.issubset(openai_models)
+    for deprecated in ("gpt-6", "gpt-6-mini", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5.4-nano", "o3", "o3-mini"):
+        assert deprecated not in openai_models
 
     azure_prov = registry.get_provider("azure_openai")
     assert azure_prov is not None
     assert azure_prov.enabled is True
     azure_models = {m.model_id for m in azure_prov.models}
-    assert "gpt-6" in azure_models
-    assert "gpt-6-mini" in azure_models
+    assert {"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini"}.issubset(azure_models)
+    for deprecated in ("gpt-6", "gpt-6-mini", "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-5", "gpt-5-mini", "o3", "o3-mini"):
+        assert deprecated not in azure_models
+
+    groq_prov = registry.get_provider("groq")
+    assert groq_prov is not None
+    groq_models = {m.model_id for m in groq_prov.models}
+    assert {"openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b", "allam-2-7b"}.issubset(groq_models)
+    for deprecated in ("llama-3.1-8b-instant", "llama-3.3-70b-versatile", "qwen/qwen3-32b", "qwen/qwen3.6-27b", "groq/compound", "groq/compound-mini"):
+        assert deprecated not in groq_models
 
     pricing = registry.get_pricing_snapshot("default-pricing-v1")
     # Verify pricing calculation for OpenAI and Azure OpenAI
-    cost_openai = pricing.calculate_cost_usd("openai", "gpt-6-mini", 1000, 500)
-    cost_azure = pricing.calculate_cost_usd("azure_openai", "gpt-6-mini", 1000, 500)
+    cost_openai = pricing.calculate_cost_usd("openai", "gpt-6-luna", 1000, 500)
+    cost_azure = pricing.calculate_cost_usd("azure_openai", "gpt-6-luna", 1000, 500)
     assert cost_openai > 0.0
     assert cost_azure > 0.0
 
@@ -81,9 +90,9 @@ def test_openai_to_azure_fallback_ladder():
         response_contract=ResponseContractV1(kind=ResponseKind.TEXT),
         routing_policy=RoutingPolicyV1(
             mode=RoutingMode.BASELINE,
-            baseline_route=RouteV1(provider_id="openai", model_id="gpt-6-mini", policy_leg=PolicyLeg.BASELINE),
+            baseline_route=RouteV1(provider_id="openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.BASELINE),
             fallback_routes=[
-                RouteV1(provider_id="azure_openai", model_id="gpt-6-mini", policy_leg=PolicyLeg.FALLBACK)
+                RouteV1(provider_id="azure_openai", model_id="gpt-6-luna", policy_leg=PolicyLeg.FALLBACK)
             ],
         ),
         budget=BudgetConfigV1(deadline_ms=5000, max_physical_attempts=3, max_cost_usd=0.50),

@@ -12,6 +12,7 @@ import httpx
 from llm_gateway.adapters.base import (
     BaseLLMAdapter,
     RawAdapterResponse,
+    is_quota_exhausted_error,
     is_unsupported_response_format_error,
     parse_retry_after_seconds,
 )
@@ -92,7 +93,7 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
         """Resolve API key strictly scoped to provider (no cross-vendor key leakage)."""
         if self.api_key:
             return self.api_key.strip()
-        if self.provider_id == ProviderId.OPENAI.value:
+        if self.provider_id in (ProviderId.OPENAI.value, ProviderId.OPENAI_BASE.value):
             key = os.getenv("OPENAI_API_KEY") or os.getenv("LLM_API_KEY") or ""
         elif self.provider_id == ProviderId.GROQ.value:
             key = os.getenv("GROQ_API_KEY") or os.getenv("LLM_API_KEY") or ""
@@ -202,8 +203,22 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
 
         msg_lower = msg.lower()
 
-        # Rate limited or quota exceeded
-        if status_code == HTTP_STATUS_TOO_MANY_REQUESTS or "rate_limit" in err_type or "rate_limit" in msg_lower:
+        # Rate limited vs. non-retryable billing / quota exhaustion
+        if status_code == HTTP_STATUS_TOO_MANY_REQUESTS:
+            if is_quota_exhausted_error(error_data=error_data, message=msg):
+                return ProviderError(
+                    GatewayErrorCode.PROVIDER_4XX.value,
+                    f"OpenAI quota or credit balance exhausted ({status_code}): {msg}",
+                    retryable=False,
+                )
+            return TransportError(
+                GatewayErrorCode.RATE_LIMITED.value,
+                f"OpenAI rate limit exceeded: {msg}",
+                retryable=True,
+                retry_after_seconds=parse_retry_after_seconds(headers),
+                http_status=status_code,
+            )
+        if "rate_limit" in err_type or "rate_limit" in msg_lower:
             return TransportError(
                 GatewayErrorCode.RATE_LIMITED.value,
                 f"OpenAI rate limit exceeded: {msg}",
