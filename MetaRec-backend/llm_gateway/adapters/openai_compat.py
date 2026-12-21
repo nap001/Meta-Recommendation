@@ -47,6 +47,7 @@ from llm_gateway.adapters.base import (
 )
 from llm_gateway.constants import (
     DEFAULT_AZURE_API_VERSION,
+    DEFAULT_GEMINI_BASE_URL,
     DEFAULT_GROQ_BASE_URL,
     DEFAULT_OPENAI_BASE_URL,
     DEFAULT_READ_TIMEOUT_SECONDS,
@@ -122,6 +123,10 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         elif self.provider_id == ProviderId.GROQ.value:
             api_key = self.api_key or os.getenv("GROQ_API_KEY") or os.getenv("LLM_API_KEY") or ""
             base_url = self.base_url or os.getenv("GROQ_BASE_URL") or os.getenv("LLM_BASE_URL") or DEFAULT_GROQ_BASE_URL
+            return api_key, base_url
+        elif self.provider_id == ProviderId.GEMINI.value:
+            api_key = self.api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+            base_url = self.base_url or os.getenv("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL
             return api_key, base_url
         else:
             api_key = self.api_key or os.getenv("LLM_API_KEY") or ""

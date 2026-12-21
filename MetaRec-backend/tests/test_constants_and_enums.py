@@ -77,6 +77,7 @@ def test_provider_id_enum_and_string_compatibility():
     assert ProviderId.OPENAI == "openai"
     assert ProviderId.OPENAI_BASE == "openai_base"
     assert ProviderId.ANTHROPIC == "anthropic"
+    assert ProviderId.GEMINI == "gemini"
 
     assert isinstance(ProviderId.FAKE, str)
     assert ProviderId("fake_provider") == ProviderId.FAKE

@@ -108,3 +108,62 @@ def test_openai_to_azure_fallback_ladder():
     assert result.attempts[0].provider_id == "openai"
     assert result.attempts[1].provider_id == "azure_openai"
     assert result.output.text == "Azure fallback response"
+
+
+def test_gemini_provider_registration_config_scoping_and_list_error_parsing(monkeypatch):
+    from llm_gateway.adapters.base import extract_provider_error_metadata
+    from llm_gateway.constants import DEFAULT_GEMINI_BASE_URL, ProviderId
+    from llm_gateway.engine.factories import create_engine
+
+    registry = get_provider_registry()
+    gemini_prov = registry.get_provider(ProviderId.GEMINI.value)
+    assert gemini_prov is not None
+    assert gemini_prov.enabled is True
+    assert gemini_prov.adapter_kind == "openai_compatible"
+
+    gemini_models = {m.model_id for m in gemini_prov.models}
+    assert {
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+    }.issubset(gemini_models)
+    for retired in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-pro", "gemini-1.5-flash"):
+        assert retired not in gemini_models
+
+    pricing = registry.get_pricing_snapshot("default-pricing-v1")
+    assert pricing.calculate_cost_usd("gemini", "gemini-3.5-flash-lite", 1000, 500) > 0.0
+    assert pricing.calculate_cost_usd("gemini", "gemini-3.1-flash-lite", 1000, 500) > 0.0
+    assert (
+        pricing.calculate_cost_usd("gemini", "gemini-3.1-flash-lite", 1000, 500)
+        < pricing.calculate_cost_usd("gemini", "gemini-3.5-flash-lite", 1000, 500)
+    )
+
+    # Strict env scoping: GEMINI_API_KEY must not leak OPENAI_API_KEY or GROQ_API_KEY
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-should-not-leak")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-groq-should-not-leak")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+
+    adapter = OpenAICompatibleAdapter(provider_id=ProviderId.GEMINI.value)
+    key_missing, base_url = adapter._resolve_config(is_azure=False)
+    assert key_missing == ""
+    assert base_url == DEFAULT_GEMINI_BASE_URL
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test-key")
+    key_present, base_url2 = adapter._resolve_config(is_azure=False)
+    assert key_present == "gem-test-key"
+    assert base_url2 == DEFAULT_GEMINI_BASE_URL
+
+    # Gemini OpenAI-compat endpoint wraps errors in a JSON list: [{"error": {...}}]
+    param, code, err_type, msg = extract_provider_error_metadata(
+        error_data=[{"error": {"code": 400, "param": "response_format", "message": "Invalid response_format"}}]
+    )
+    assert param == "response_format"
+    assert code == "400"
+    assert "invalid response_format" in msg
+
+    # Engine registers the Gemini adapter by default
+    engine = create_engine()
+    assert ProviderId.GEMINI.value in engine._adapters

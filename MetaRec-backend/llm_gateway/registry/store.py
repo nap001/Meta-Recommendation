@@ -207,7 +207,42 @@ class ProviderRegistry:
         )
         self.register_provider(anthropic_cap)
 
-        # 7. Standard Pricing Snapshot (Verified Dec 2026 short-context standard rates per 1M tokens)
+        # 7. Google Gemini Provider (OpenAI-compatible endpoint; active models verified via /v1beta/openai/models)
+        gemini_cap = ProviderCapabilityV1(
+            provider_id=ProviderId.GEMINI.value,
+            adapter_kind=AdapterKind.OPENAI_COMPATIBLE.value,
+            enabled=True,
+            credential_status=(
+                CredentialStatus.READY.value
+                if (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+                else CredentialStatus.MISSING.value
+            ),
+            models=[
+                ModelLimitV1(model_id="gemini-4-hydrogen", context_window=1048576, max_output_tokens=65536),
+                ModelLimitV1(model_id="gemini-3.8-flash", context_window=1048576, max_output_tokens=65536),
+                ModelLimitV1(model_id="gemini-3.5-flash-lite", context_window=1048576, max_output_tokens=65536),
+                ModelLimitV1(model_id="gemini-3.1-flash-lite", context_window=1048576, max_output_tokens=65536),
+            ],
+            features=ProviderFeaturesV1(
+                supports_sync=True,
+                supports_async=True,
+                supports_streaming=True,
+                supports_json_object=True,
+                supports_json_schema=True,
+                supports_tools=True,
+                supports_forced_tool_choice=True,
+                supports_seed=False,
+                supports_provider_usage=True,
+            ),
+            parameter_rules=ParameterRulesV1(
+                forbidden_parameters=["seed"]
+            ),
+            price_table_version=DEFAULT_PRICE_TABLE_VERSION,
+            data_policy_ref="google_gemini_api_terms",
+        )
+        self.register_provider(gemini_cap)
+
+        # 8. Standard Pricing Snapshot (Verified Dec 2026 short-context standard rates per 1M tokens)
         default_pricing = PricingSnapshotV1(
             pricing_snapshot_id=DEFAULT_PRICING_SNAPSHOT_ID,
             currency=DEFAULT_CURRENCY,
@@ -235,6 +270,10 @@ class ProviderRegistry:
                 "anthropic:claude-opus-5-5": ModelPriceV1(input_price_per_1m=4.00, output_price_per_1m=20.00),
                 "anthropic:claude-sonnet-5-5": ModelPriceV1(input_price_per_1m=2.00, output_price_per_1m=10.00),
                 "anthropic:claude-haiku-5-5": ModelPriceV1(input_price_per_1m=0.10, output_price_per_1m=0.50),
+                "gemini:gemini-4-hydrogen": ModelPriceV1(input_price_per_1m=1.50, output_price_per_1m=7.50),
+                "gemini:gemini-3.8-flash": ModelPriceV1(input_price_per_1m=0.75, output_price_per_1m=3.75),
+                "gemini:gemini-3.5-flash-lite": ModelPriceV1(input_price_per_1m=0.30, output_price_per_1m=2.50),
+                "gemini:gemini-3.1-flash-lite": ModelPriceV1(input_price_per_1m=0.25, output_price_per_1m=1.50),
             },
         )
         self.register_pricing_snapshot(default_pricing)

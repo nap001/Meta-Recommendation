@@ -94,6 +94,7 @@ from llm_gateway.constants import (
     CHEAP_ROUTE_ELIGIBLE_TAGS,
     DEFAULT_ANTHROPIC_BASE_URL,
     DEFAULT_AZURE_API_VERSION,
+    DEFAULT_GEMINI_BASE_URL,
     DEFAULT_GROQ_BASE_URL,
     DEFAULT_OPENAI_BASE_URL,
     NEVER_CHEAP_ROUTE_TAGS,
@@ -151,6 +152,7 @@ EXECUTION_MODES: List[Tuple[str, str]] = [
 def _default_live_provider_and_model() -> Tuple[str, str]:
     """Detect the best default live provider and model from .env."""
     groq_key = (os.getenv("GROQ_API_KEY") or os.getenv("LLM_API_KEY") or "").strip()
+    gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
     openai_key = os.getenv("OPENAI_API_KEY", "").strip()
     azure_ep = os.getenv("AZURE_OPENAI_ENDPOINT", "").strip()
     anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
@@ -160,6 +162,8 @@ def _default_live_provider_and_model() -> Tuple[str, str]:
         if "Your LLM" in model:
             model = "openai/gpt-oss-120b"
         return ProviderId.GROQ.value, model
+    if gemini_key and not gemini_key.startswith("Some "):
+        return ProviderId.GEMINI.value, "gemini-3.5-flash-lite"
     if openai_key and not openai_key.startswith("Some ") and not azure_ep:
         return ProviderId.OPENAI.value, "gpt-6-luna"
     if azure_ep and not azure_ep.startswith("Some ") and (os.getenv("AZURE_OPENAI_API_KEY") or openai_key):
@@ -243,6 +247,18 @@ def inspect_provider_credentials(provider_id: str) -> Dict[str, Any]:
             "instructions": "Set ANTHROPIC_API_KEY=\"sk-ant-...\" in MetaRec-backend/.env" if not ok else "Ready",
         }
 
+    if provider_id == ProviderId.GEMINI.value:
+        key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+        base_url = (os.getenv("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL).strip()
+        ok = bool(key and not key.startswith("Some ") and not key.startswith("placeholder"))
+        return {
+            "provider_id": provider_id,
+            "configured": ok,
+            "env_vars": "GEMINI_API_KEY (or GOOGLE_API_KEY)",
+            "endpoint": f"{base_url.rstrip('/')}/chat/completions",
+            "instructions": "Set GEMINI_API_KEY=\"...\" in MetaRec-backend/.env" if not ok else "Ready",
+        }
+
     return {
         "provider_id": provider_id,
         "configured": bool(os.getenv("LLM_API_KEY")),
@@ -313,12 +329,29 @@ class PresetDefinition:
         self.dry_run_script = dry_run_script
 
 
+def _default_model_for_provider(prov: str, fallback_mod: str = "openai/gpt-oss-120b") -> str:
+    defaults = {
+        ProviderId.GROQ.value: (os.getenv("LLM_MODEL") or "openai/gpt-oss-120b").strip(),
+        ProviderId.GEMINI.value: "gemini-3.5-flash-lite",
+        ProviderId.OPENAI.value: "gpt-6.1-terra",
+        ProviderId.OPENAI_BASE.value: "gpt-6.1-terra",
+        ProviderId.AZURE_OPENAI.value: "gpt-6.1-terra",
+        ProviderId.ANTHROPIC.value: "claude-sonnet-5-5",
+        ProviderId.FAKE.value: "fake-strong",
+    }
+    chosen = defaults.get(prov, fallback_mod)
+    if "Your LLM" in chosen:
+        return "openai/gpt-oss-120b"
+    return chosen
+
+
 def _default_cheap_model(prov: str, fallback_mod: str) -> str:
     env_cheap = (os.getenv("LLM_CHEAP_MODEL") or "").strip()
     if env_cheap:
         return env_cheap
     cheap_defaults = {
         ProviderId.GROQ.value: "openai/gpt-oss-20b",
+        ProviderId.GEMINI.value: "gemini-3.1-flash-lite",
         ProviderId.OPENAI.value: "gpt-6-luna",
         ProviderId.OPENAI_BASE.value: "gpt-6-luna",
         ProviderId.AZURE_OPENAI.value: "gpt-6-luna",
@@ -1756,8 +1789,8 @@ def main() -> int:
     )
     parser.add_argument("--list-presets", action="store_true", help="List all discovered LLMRequestV1 test presets and exit")
     parser.add_argument("--preset", type=str, default=None, help="Preset ID to run (or 'all' to run all presets)")
-    parser.add_argument("--provider", type=str, default=None, help="Override baseline provider_id (e.g. groq, openai, azure_openai, anthropic)")
-    parser.add_argument("--model", type=str, default=None, help="Override baseline model_id (e.g. openai/gpt-oss-120b, gpt-6-luna)")
+    parser.add_argument("--provider", type=str, default=None, help="Override baseline provider_id (e.g. groq, gemini, openai, azure_openai, anthropic)")
+    parser.add_argument("--model", type=str, default=None, help="Override baseline model_id (e.g. openai/gpt-oss-120b, gemini-3.5-flash-lite, gpt-6-luna)")
     parser.add_argument(
         "--exec-mode",
         choices=[m for m, _ in EXECUTION_MODES],
@@ -1783,7 +1816,7 @@ def main() -> int:
 
     default_prov, default_mod = _default_live_provider_and_model()
     prov = args.provider or default_prov
-    mod = args.model or default_mod
+    mod = args.model or (_default_model_for_provider(prov, default_mod) if args.provider else default_mod)
 
     # Determine execution mode override
     exec_mode_override = args.exec_mode

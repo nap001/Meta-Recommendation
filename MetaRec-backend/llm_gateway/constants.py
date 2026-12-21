@@ -21,6 +21,7 @@ class ProviderId(str, Enum):
     OPENAI = "openai"
     OPENAI_BASE = "openai_base"
     ANTHROPIC = "anthropic"
+    GEMINI = "gemini"
 
 
 class AdapterKind(str, Enum):
@@ -205,6 +206,7 @@ DEFAULT_KILL_SWITCH_REASON: str = "Manual override"
 
 DEFAULT_OPENAI_BASE_URL: str = "https://api.openai.com/v1"
 DEFAULT_GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+DEFAULT_GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
 DEFAULT_AZURE_API_VERSION: str = "2024-12-01-preview"
 DEFAULT_ANTHROPIC_BASE_URL: str = "https://api.anthropic.com"
 DEFAULT_ANTHROPIC_VERSION: str = "2023-06-01"

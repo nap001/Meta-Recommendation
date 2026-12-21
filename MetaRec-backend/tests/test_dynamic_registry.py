@@ -37,11 +37,13 @@ def test_dynamic_registry_inheritance_and_defaults():
     prov_openai = reg.get_provider("openai")
     prov_azure = reg.get_provider("azure_openai")
     prov_anthropic = reg.get_provider("anthropic")
+    prov_gemini = reg.get_provider("gemini")
     prov_fake = reg.get_provider("fake_provider")
 
     assert prov_openai is not None
     assert prov_azure is not None
     assert prov_anthropic is not None
+    assert prov_gemini is not None
     assert prov_fake is not None
 
     snapshot = reg.get_pricing_snapshot("default-pricing-v1")
@@ -84,6 +86,13 @@ async def test_dynamic_catalog_sync_success():
             "output_cost_per_token": 0.00000079,
             "litellm_provider": "groq",
         },
+        "gemini/gemini-3.5-flash-lite": {
+            "max_output_tokens": 65536,
+            "max_input_tokens": 1048576,
+            "input_cost_per_token": 0.0000003,
+            "output_cost_per_token": 0.0000025,
+            "litellm_provider": "gemini",
+        },
     }
 
     def mock_handler(request: httpx.Request) -> httpx.Response:
@@ -117,6 +126,10 @@ async def test_dynamic_catalog_sync_success():
     # Verify Azure pricing rate
     assert "azure_openai:gpt-4o" in snapshot.rates
     assert snapshot.rates["azure_openai:gpt-4o"].input_price_per_1m == 2.50
+
+    # Verify Gemini pricing rate
+    assert "gemini:gemini-3.5-flash-lite" in snapshot.rates
+    assert snapshot.rates["gemini:gemini-3.5-flash-lite"].input_price_per_1m == 0.30
 
 
 @pytest.mark.asyncio

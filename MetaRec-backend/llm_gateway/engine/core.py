@@ -118,6 +118,7 @@ class GatewayEngine:
             ProviderId.OPENAI.value: OpenAICompatibleAdapter(provider_id=ProviderId.OPENAI.value),
             ProviderId.OPENAI_BASE.value: OpenAIBaseAdapter(provider_id=ProviderId.OPENAI_BASE.value),
             ProviderId.ANTHROPIC.value: AnthropicAdapter(provider_id=ProviderId.ANTHROPIC.value),
+            ProviderId.GEMINI.value: OpenAICompatibleAdapter(provider_id=ProviderId.GEMINI.value),
         }
         self.last_tool_projection: Optional[LLMToolProjectionV1] = None
 

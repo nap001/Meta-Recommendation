@@ -79,6 +79,7 @@ from llm_gateway.safety_context import build_summary_safety_context
 
 SUPPORTED_PROVIDERS: List[str] = [
     ProviderId.GROQ.value,
+    ProviderId.GEMINI.value,
     ProviderId.OPENAI.value,
     ProviderId.AZURE_OPENAI.value,
     ProviderId.ANTHROPIC.value,
@@ -86,6 +87,7 @@ SUPPORTED_PROVIDERS: List[str] = [
 
 DEFAULT_PROBE_MODELS: Dict[str, str] = {
     ProviderId.GROQ.value: "openai/gpt-oss-120b",
+    ProviderId.GEMINI.value: "gemini-3.5-flash-lite",
     ProviderId.OPENAI.value: "gpt-6.1-terra",
     ProviderId.AZURE_OPENAI.value: "gpt-6.1-terra",
     ProviderId.ANTHROPIC.value: "claude-sonnet-5-5",
@@ -93,6 +95,7 @@ DEFAULT_PROBE_MODELS: Dict[str, str] = {
 
 DEFAULT_CHEAP_MODELS: Dict[str, str] = {
     ProviderId.GROQ.value: "openai/gpt-oss-20b",
+    ProviderId.GEMINI.value: "gemini-3.1-flash-lite",
     ProviderId.OPENAI.value: "gpt-6-luna",
     ProviderId.AZURE_OPENAI.value: "gpt-6-luna",
     ProviderId.ANTHROPIC.value: "claude-haiku-5-5",
@@ -165,6 +168,11 @@ def check_provider_credentials(provider_id: str) -> Tuple[bool, str]:
         key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         ok = bool(key and not key.startswith("Some ") and not key.startswith("sk-ant-placeholder"))
         return ok, "ANTHROPIC_API_KEY"
+
+    if provider_id == ProviderId.GEMINI.value:
+        key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY", "")).strip()
+        ok = bool(key and not key.startswith("Some ") and not key.startswith("placeholder"))
+        return ok, "GEMINI_API_KEY"
 
     return False, "UNKNOWN_PROVIDER"
 
@@ -770,7 +778,7 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
             "",
             "## Pending Second Approved Live Provider",
             "",
-            "Only 1 live provider currently has credentials configured in `.env`. To complete the 2-provider manual capability acceptance target (`README.md#L383`), add a second provider key (e.g. `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`, or `ANTHROPIC_API_KEY`) and re-run:",
+            "Only 1 live provider currently has credentials configured in `.env`. To complete the 2-provider manual capability acceptance target (`README.md#L383`), add a second provider key (e.g. `GEMINI_API_KEY`, `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`, or `ANTHROPIC_API_KEY`) and re-run:",
             "",
             "```bash",
             "python scripts/probe_providers.py --capability-matrix --provider all --latency-runs 5 --total-budget-usd 0.05 --output-json reports/wp5_live_capability_latency_report.json --output-md reports/wp5_live_capability_latency_report.md",

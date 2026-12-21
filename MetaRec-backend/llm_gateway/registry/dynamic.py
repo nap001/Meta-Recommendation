@@ -121,6 +121,8 @@ class DynamicProviderRegistry(ProviderRegistry):
                 target_providers = [ProviderId.ANTHROPIC.value]
             elif prefix == "groq" or litellm_provider == "groq":
                 target_providers = [ProviderId.GROQ.value]
+            elif prefix in ("gemini", "google") or litellm_provider in ("gemini", "google"):
+                target_providers = [ProviderId.GEMINI.value]
             elif prefix in ("openai", "openai_base") or litellm_provider == "openai":
                 target_providers = [p for p in (ProviderId.OPENAI.value, ProviderId.OPENAI_BASE.value) if p in self._providers]
             else:

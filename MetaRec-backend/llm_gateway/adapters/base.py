@@ -91,6 +91,8 @@ def extract_provider_error_metadata(
     whereas raw HTTP JSON payloads keep ``{"error": {...}}`` nested.
     """
     body = error_data if error_data is not None else getattr(exc, "body", None)
+    if isinstance(body, list) and body and isinstance(body[0], dict):
+        body = body[0]
     err_obj: Optional[Dict[str, Any]] = None
     if isinstance(body, dict):
         nested = body.get("error")
