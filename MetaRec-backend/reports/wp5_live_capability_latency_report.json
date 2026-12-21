@@ -1,15 +1,15 @@
 {
   "metadata": {
-    "generated_at_utc": "2026-12-15T13:36:29Z",
-    "git_commit": "d54adb16266e33f58f4b6fe171f9b39bb89ed7bb",
+    "generated_at_utc": "2026-12-21T07:38:07Z",
+    "git_commit": "28ee4a1d37ce0b1432bf99c11016836cd690e6a5",
     "pricing_snapshot_id": "default-pricing-v1",
     "mode": "live",
     "latency_runs": 5,
     "per_request_budget_usd": 0.01,
     "total_budget_usd": 0.05,
-    "actual_total_spend_usd": 0.000507,
+    "actual_total_spend_usd": 0.000982,
     "budget_invariant_passed": true,
-    "live_providers_passed": 1
+    "live_providers_passed": 2
   },
   "providers": [
     {
@@ -21,12 +21,12 @@
       "pricing_snapshot_id": "default-pricing-v1",
       "frozen_rates_usd_per_1m": {
         "openai/gpt-oss-120b": {
-          "input": 0.15,
-          "output": 0.6
+          "input": 0.33,
+          "output": 0.71
         },
         "openai/gpt-oss-20b": {
-          "input": 0.075,
-          "output": 0.3
+          "input": 0.17,
+          "output": 0.36
         }
       },
       "mode": "live",
@@ -36,30 +36,30 @@
         "sync_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 1218.0,
-          "tokens": 119,
-          "cost_usd": 3.5e-05,
+          "latency_ms": 1454.0,
+          "tokens": 132,
+          "cost_usd": 6.3e-05,
           "error": null
         },
         "async_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 1047.0,
-          "tokens": 128,
-          "cost_usd": 4e-05,
+          "latency_ms": 906.0,
+          "tokens": 132,
+          "cost_usd": 6.3e-05,
           "error": null
         },
         "streaming": {
           "status": "passed",
           "chunks": 5,
-          "latency_ms": 1094.15,
+          "latency_ms": 367.08,
           "error": null
         },
         "json_object": {
           "status": "passed",
-          "latency_ms": 1375.0,
-          "tokens": 164,
-          "cost_usd": 4.8e-05,
+          "latency_ms": 250.0,
+          "tokens": 177,
+          "cost_usd": 8.3e-05,
           "error": null
         },
         "tools": {
@@ -67,81 +67,197 @@
           "restored_tool_names": [
             "weather.get_forecast"
           ],
-          "latency_ms": 828.0,
-          "tokens": 291,
-          "cost_usd": 0.000109,
+          "latency_ms": 594.0,
+          "tokens": 236,
+          "cost_usd": 0.000112,
           "error": null
         },
         "cheap_first_routing": {
           "status": "passed",
           "selected_model": "openai/gpt-oss-20b",
           "selected_leg": "cheap",
-          "latency_ms": 609.0,
-          "tokens": 189,
-          "cost_usd": 3.7e-05,
+          "latency_ms": 531.0,
+          "tokens": 165,
+          "cost_usd": 4.3e-05,
           "error": null
         }
       },
       "latency_baseline": {
-        "count": 4.0,
-        "mean_ms": 586.0,
-        "min_ms": 406.0,
-        "p50_ms": 578.5,
-        "p95_ms": 760.0,
-        "max_ms": 781.0
+        "count": 5.0,
+        "mean_ms": 418.8,
+        "min_ms": 235.0,
+        "p50_ms": 453.0,
+        "p95_ms": 484.0,
+        "max_ms": 484.0
       },
       "latency_cheap": {
         "count": 5.0,
-        "mean_ms": 378.2,
-        "min_ms": 203.0,
-        "p50_ms": 453.0,
-        "p95_ms": 497.0,
-        "max_ms": 500.0
+        "mean_ms": 528.0,
+        "min_ms": 437.0,
+        "p50_ms": 547.0,
+        "p95_ms": 574.8,
+        "max_ms": 578.0
       },
-      "total_tokens": 1961,
-      "total_cost_usd": 0.000507,
+      "total_tokens": 2043,
+      "total_cost_usd": 0.000788,
+      "overall_status": "passed"
+    },
+    {
+      "provider_id": "gemini",
+      "adapter_kind": "openai_compatible",
+      "model_id": "gemini-3.5-flash-lite",
+      "cheap_model_id": "gemini-3.1-flash-lite",
+      "price_table_version": "pricing-2026-v1",
+      "pricing_snapshot_id": "default-pricing-v1",
+      "frozen_rates_usd_per_1m": {
+        "gemini-3.5-flash-lite": {
+          "input": 0.3,
+          "output": 2.5
+        },
+        "gemini-3.1-flash-lite": {
+          "input": 0.25,
+          "output": 1.5
+        }
+      },
+      "mode": "live",
+      "credentials_env": "GEMINI_API_KEY",
+      "credentials_configured": true,
+      "capabilities": {
+        "sync_text": {
+          "status": "passed",
+          "usage_reported": true,
+          "latency_ms": 3969.0,
+          "tokens": 17,
+          "cost_usd": 1.8e-05,
+          "error": null
+        },
+        "async_text": {
+          "status": "passed",
+          "usage_reported": true,
+          "latency_ms": 1234.0,
+          "tokens": 19,
+          "cost_usd": 2.1e-05,
+          "error": null
+        },
+        "streaming": {
+          "status": "passed",
+          "chunks": 2,
+          "latency_ms": 555.44,
+          "error": null
+        },
+        "json_object": {
+          "status": "passed",
+          "latency_ms": 859.0,
+          "tokens": 29,
+          "cost_usd": 3.3e-05,
+          "error": null
+        },
+        "tools": {
+          "status": "passed",
+          "restored_tool_names": [
+            "weather.get_forecast"
+          ],
+          "latency_ms": 813.0,
+          "tokens": 89,
+          "cost_usd": 6.6e-05,
+          "error": null
+        },
+        "cheap_first_routing": {
+          "status": "passed",
+          "selected_model": "gemini-3.1-flash-lite",
+          "selected_leg": "cheap",
+          "latency_ms": 1234.0,
+          "tokens": 25,
+          "cost_usd": 1.5e-05,
+          "error": null
+        }
+      },
+      "latency_baseline": {
+        "count": 5.0,
+        "mean_ms": 2065.6,
+        "min_ms": 719.0,
+        "p50_ms": 1000.0,
+        "p95_ms": 4015.8,
+        "max_ms": 4094.0
+      },
+      "latency_cheap": {
+        "count": 4.0,
+        "mean_ms": 3125.0,
+        "min_ms": 500.0,
+        "p50_ms": 2054.5,
+        "p95_ms": 7169.05,
+        "max_ms": 7891.0
+      },
+      "total_tokens": 269,
+      "total_cost_usd": 0.000194,
       "overall_status": "passed"
     },
     {
       "provider_id": "openai",
       "adapter_kind": "openai_compatible",
-      "model_id": "gpt-6-mini",
-      "cheap_model_id": "gpt-6-mini",
+      "model_id": "gpt-6.1-terra",
+      "cheap_model_id": "gpt-6-luna",
       "price_table_version": "pricing-2026-v1",
       "pricing_snapshot_id": "default-pricing-v1",
       "frozen_rates_usd_per_1m": {
-        "gpt-6-mini": {
-          "input": 0.15,
-          "output": 0.6
+        "gpt-6.1-terra": {
+          "input": 1.0,
+          "output": 5.0
+        },
+        "gpt-6-luna": {
+          "input": 0.1,
+          "output": 0.5
         }
       },
-      "mode": "skipped",
+      "mode": "live",
       "credentials_env": "OPENAI_API_KEY",
-      "credentials_configured": false,
+      "credentials_configured": true,
       "capabilities": {
         "sync_text": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "usage_reported": false,
+          "latency_ms": 1969.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
         },
         "async_text": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "usage_reported": false,
+          "latency_ms": 1641.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
         },
         "streaming": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "chunks": 0,
+          "latency_ms": 423.17,
+          "error": "[provider:provider_4xx] Provider quota or credit balance exhausted: Error code: 429 - {'error': {'message': 'You have no"
         },
         "json_object": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "latency_ms": 640.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
         },
         "tools": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "restored_tool_names": [],
+          "latency_ms": 266.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
         },
         "cheap_first_routing": {
-          "status": "skipped",
-          "reason": "Missing OPENAI_API_KEY"
+          "status": "failed",
+          "selected_model": "gpt-6.1-terra",
+          "selected_leg": "",
+          "latency_ms": 594.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
         }
       },
       "latency_baseline": {
@@ -152,22 +268,33 @@
         "p95_ms": 0.0,
         "max_ms": 0.0
       },
-      "latency_cheap": null,
+      "latency_cheap": {
+        "count": 0,
+        "mean_ms": 0.0,
+        "min_ms": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "max_ms": 0.0
+      },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
-      "overall_status": "skipped"
+      "overall_status": "partial_or_failed"
     },
     {
       "provider_id": "azure_openai",
       "adapter_kind": "azure_openai",
-      "model_id": "gpt-6-mini",
-      "cheap_model_id": "gpt-6-mini",
+      "model_id": "gpt-6.1-terra",
+      "cheap_model_id": "gpt-6-luna",
       "price_table_version": "pricing-2026-v1",
       "pricing_snapshot_id": "default-pricing-v1",
       "frozen_rates_usd_per_1m": {
-        "gpt-6-mini": {
-          "input": 0.15,
-          "output": 0.6
+        "gpt-6.1-terra": {
+          "input": 1.0,
+          "output": 5.0
+        },
+        "gpt-6-luna": {
+          "input": 0.1,
+          "output": 0.5
         }
       },
       "mode": "skipped",
@@ -207,7 +334,14 @@
         "p95_ms": 0.0,
         "max_ms": 0.0
       },
-      "latency_cheap": null,
+      "latency_cheap": {
+        "count": 0,
+        "mean_ms": 0.0,
+        "min_ms": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "max_ms": 0.0
+      },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
       "overall_status": "skipped"
@@ -215,14 +349,18 @@
     {
       "provider_id": "anthropic",
       "adapter_kind": "anthropic",
-      "model_id": "claude-3-5-haiku-20241022",
-      "cheap_model_id": "claude-3-5-haiku-20241022",
+      "model_id": "claude-sonnet-5-5",
+      "cheap_model_id": "claude-haiku-5-5",
       "price_table_version": "pricing-2026-v1",
       "pricing_snapshot_id": "default-pricing-v1",
       "frozen_rates_usd_per_1m": {
-        "claude-3-5-haiku-20241022": {
-          "input": 0.8,
-          "output": 4.0
+        "claude-sonnet-5-5": {
+          "input": 2.0,
+          "output": 10.0
+        },
+        "claude-haiku-5-5": {
+          "input": 0.1,
+          "output": 0.5
         }
       },
       "mode": "skipped",
@@ -262,7 +400,14 @@
         "p95_ms": 0.0,
         "max_ms": 0.0
       },
-      "latency_cheap": null,
+      "latency_cheap": {
+        "count": 0,
+        "mean_ms": 0.0,
+        "min_ms": 0.0,
+        "p50_ms": 0.0,
+        "p95_ms": 0.0,
+        "max_ms": 0.0
+      },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
       "overall_status": "skipped"
