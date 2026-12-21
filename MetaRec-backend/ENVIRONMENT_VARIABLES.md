@@ -84,6 +84,24 @@
       ```
     - `AGENT_PLANNING_MODEL` / `AGENT_SUMMARY_MODEL` also target this client
       (see the restaurant agent planner/summarizer section above)
+
+- for WP5 Multi-Provider LLM Service Management Layer (used in `llm_gateway/`)
+    - **Provider credentials & endpoints** (strictly scoped per provider; zero cross-vendor key leakage):
+      - `GROQ_API_KEY` / `GROQ_BASE_URL` (default `https://api.groq.com/openai/v1`)
+      - `GEMINI_API_KEY` (fallback `GOOGLE_API_KEY`) / `GEMINI_BASE_URL` (default `https://generativelanguage.googleapis.com/v1beta/openai/`)
+      - `OPENAI_API_KEY` / `OPENAI_BASE_URL` (default `https://api.openai.com/v1`) / optional `OPENAI_ORG_ID` (alias `OPENAI_ORGANIZATION`)
+      - `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_ENDPOINT` (required for `azure_openai`; no fallback default) / `AZURE_OPENAI_API_VERSION` (default `2024-12-01-preview`)
+      - `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` (default `https://api.anthropic.com`) / `ANTHROPIC_VERSION` (default `2023-06-01`)
+    - **Rollout, cost-routing & emergency kill switch:**
+      - `LLM_GATEWAY_KILL_SWITCH` (default `false`; set `true`/`1`/`yes`/`on` to immediately force all `cheap_first` traffic onto `baseline_route` while keeping structured validation, WP7 tool scoping, and exactly-once accounting active)
+      - `LLM_GATEWAY_KILL_SWITCH_REASON` (optional audit label recorded when `LLM_GATEWAY_KILL_SWITCH=true`)
+      - `LLM_GATEWAY_ENROLLED_TAGS` (optional comma-separated list of low-risk `policy_tag` values allowed to use `cheap_first`; defaults to `conversation.summary,confirmation.payload`; set to empty string `""` to hold all traffic on baseline)
+      - `LLM_CHEAP_MODEL` (optional cheap-tier model ID used by the legacy shim for enrolled low-risk tags when `cheap_first` is enabled)
+    - **Legacy compatibility shim budgets (`llm_gateway/legacy_shim.py`):**
+      - `LLM_SDK_MAX_RETRIES` (default `2`; managed SDK clients always run with `max_retries=0`, and this knob controls gateway-owned counted transport retries instead)
+      - `LLM_GATEWAY_LEGACY_DEADLINE_MS` (default `300000`, end-to-end deadline in ms for legacy shim requests)
+      - `LLM_GATEWAY_LEGACY_MAX_COST_USD` (default `5.0`, per-request USD ceiling for legacy shim requests)
+    - See `docs/WP5_OPERATIONS_AND_ROLLBACK_GUIDE.md` for full rollout, incident response, and rollback procedures.
     
 - for serpapi api (used in `agent/agent_mcp/`)
     - `SERPAPI_KEY`

@@ -83,6 +83,7 @@ from llm_gateway.kill_switch import (
     is_kill_switch_active,
     is_tag_enrolled,
     reset_enrolled_tags,
+    reset_kill_switch,
     set_enrolled_tags,
     set_kill_switch,
 )
@@ -165,6 +166,7 @@ __all__ = [
     "set_kill_switch",
     "is_kill_switch_active",
     "get_kill_switch_reason",
+    "reset_kill_switch",
     "is_tag_enrolled",
     "get_enrolled_tags",
     "set_enrolled_tags",

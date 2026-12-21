@@ -9,6 +9,17 @@ from typing import FrozenSet, Iterable, Optional, Set
 from llm_gateway.constants import CHEAP_ROUTE_ELIGIBLE_TAGS, DEFAULT_KILL_SWITCH_REASON
 
 
+_TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def _default_kill_switch_state() -> tuple[bool, Optional[str]]:
+    raw = (os.getenv("LLM_GATEWAY_KILL_SWITCH") or "").strip().lower()
+    if raw in _TRUTHY_VALUES:
+        reason = (os.getenv("LLM_GATEWAY_KILL_SWITCH_REASON") or "").strip() or DEFAULT_KILL_SWITCH_REASON
+        return True, reason
+    return False, None
+
+
 def _default_enrolled_tags() -> Set[str]:
     raw = os.getenv("LLM_GATEWAY_ENROLLED_TAGS")
     if raw is not None:
@@ -21,8 +32,9 @@ class KillSwitchManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._active: bool = False
-        self._reason: Optional[str] = None
+        active, reason = _default_kill_switch_state()
+        self._active: bool = active
+        self._reason: Optional[str] = reason
         self._enrolled_tags: Set[str] = _default_enrolled_tags()
 
     def enable(self, reason: str = DEFAULT_KILL_SWITCH_REASON) -> None:
@@ -34,6 +46,12 @@ class KillSwitchManager:
         with self._lock:
             self._active = False
             self._reason = None
+
+    def reset_kill_switch(self) -> None:
+        with self._lock:
+            active, reason = _default_kill_switch_state()
+            self._active = active
+            self._reason = reason
 
     def is_active(self) -> bool:
         with self._lock:
@@ -85,6 +103,10 @@ def is_kill_switch_active() -> bool:
 
 def get_kill_switch_reason() -> Optional[str]:
     return _GLOBAL_KILL_SWITCH.get_reason()
+
+
+def reset_kill_switch() -> None:
+    _GLOBAL_KILL_SWITCH.reset_kill_switch()
 
 
 def is_tag_enrolled(policy_tag: str) -> bool:

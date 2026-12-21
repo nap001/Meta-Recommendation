@@ -1,0 +1,146 @@
+{
+  "mode": "offline_deterministic",
+  "generated_at_utc": "2026-12-21T07:52:18Z",
+  "all_passed": true,
+  "scenarios": [
+    {
+      "scenario": "1_normal_enrolled_cheap_first",
+      "passed": true,
+      "summary_leg": "cheap",
+      "summary_model": "fake-fast",
+      "confirmation_leg": "cheap",
+      "confirmation_model": "fake-fast"
+    },
+    {
+      "scenario": "2_automatic_fail_closed_safety",
+      "passed": true,
+      "itinerary_summary_leg": "baseline",
+      "never_cheap_tag_leg": "baseline"
+    },
+    {
+      "scenario": "3_level1_single_tag_disenrollment",
+      "passed": true,
+      "enrolled_tags_after": [
+        "confirmation.payload"
+      ],
+      "summary_leg": "baseline",
+      "confirmation_leg": "cheap"
+    },
+    {
+      "scenario": "4_level2_circuit_breaker_failover_and_recovery",
+      "passed": true,
+      "breaker_tripped_after_5_failures": true,
+      "open_breaker_attempts": 1,
+      "open_breaker_provider": "backup_provider",
+      "open_breaker_status": "degraded",
+      "post_31s_recovery_provider": "fake_provider",
+      "breaker_closed_after_probe": true
+    },
+    {
+      "scenario": "5_level3_global_kill_switch_preserves_invariants",
+      "passed": true,
+      "kill_switch_reason": "INC-DEMO-001: Emergency baseline rollback",
+      "summary_leg": "baseline",
+      "confirmation_leg": "baseline",
+      "confirmation_validation_repaired": true,
+      "wp7_excluded_tool_stripped": true
+    },
+    {
+      "scenario": "6_recovery_and_exactly_once_ledger_audit",
+      "passed": true,
+      "resumed_leg": "cheap",
+      "total_physical_attempts": 23,
+      "ledger_event_count": 23,
+      "unique_attempt_ids": true,
+      "cost_reconciles": true
+    }
+  ],
+  "ledger_audit": {
+    "total_physical_attempts": 23,
+    "ledger_events": 23,
+    "totals": {
+      "prompt_tokens": 1295,
+      "completion_tokens": 415,
+      "total_tokens": 1710,
+      "cost_usd": 0.0055091
+    },
+    "totals_by_tag": {
+      "conversation.summary": {
+        "prompt_tokens": 910,
+        "completion_tokens": 322,
+        "total_tokens": 1232,
+        "cost_usd": 0.0041942,
+        "attempts": 17,
+        "attempt_count": 17
+      },
+      "confirmation.payload": {
+        "prompt_tokens": 215,
+        "completion_tokens": 58,
+        "total_tokens": 273,
+        "cost_usd": 0.0005399,
+        "attempts": 4,
+        "attempt_count": 4
+      },
+      "itinerary.propose_repair": {
+        "prompt_tokens": 80,
+        "completion_tokens": 15,
+        "total_tokens": 95,
+        "cost_usd": 0.00035,
+        "attempts": 1,
+        "attempt_count": 1
+      },
+      "gather.propose_action": {
+        "prompt_tokens": 90,
+        "completion_tokens": 20,
+        "total_tokens": 110,
+        "cost_usd": 0.000425,
+        "attempts": 1,
+        "attempt_count": 1
+      }
+    },
+    "totals_by_provider": {
+      "fake_provider": {
+        "prompt_tokens": 995,
+        "completion_tokens": 325,
+        "total_tokens": 1320,
+        "cost_usd": 0.0045191,
+        "attempts": 17,
+        "attempt_count": 17
+      },
+      "backup_provider": {
+        "prompt_tokens": 300,
+        "completion_tokens": 90,
+        "total_tokens": 390,
+        "cost_usd": 0.00099,
+        "attempts": 6,
+        "attempt_count": 6
+      }
+    },
+    "totals_by_leg": {
+      "cheap": {
+        "prompt_tokens": 230,
+        "completion_tokens": 68,
+        "total_tokens": 298,
+        "cost_usd": 3.66e-05,
+        "attempts": 4,
+        "attempt_count": 4
+      },
+      "baseline": {
+        "prompt_tokens": 765,
+        "completion_tokens": 257,
+        "total_tokens": 1022,
+        "cost_usd": 0.0044825,
+        "attempts": 13,
+        "attempt_count": 13
+      },
+      "fallback": {
+        "prompt_tokens": 300,
+        "completion_tokens": 90,
+        "total_tokens": 390,
+        "cost_usd": 0.00099,
+        "attempts": 6,
+        "attempt_count": 6
+      }
+    }
+  }
+}
