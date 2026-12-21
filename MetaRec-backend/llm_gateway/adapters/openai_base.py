@@ -12,6 +12,8 @@ import httpx
 from llm_gateway.adapters.base import (
     BaseLLMAdapter,
     RawAdapterResponse,
+    extract_provider_error_metadata,
+    is_adaptable_error_param,
     is_quota_exhausted_error,
     is_unsupported_response_format_error,
     parse_retry_after_seconds,
@@ -237,6 +239,7 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
 
         # Incompatible parameters or bad requests
         if status_code == HTTP_STATUS_BAD_REQUEST:
+            err_param, _, _, _ = extract_provider_error_metadata(error_data=error_data)
             if ("tool" in msg_lower or "function call" in msg_lower) and any(
                 term in msg_lower
                 for term in ("unsupported", "does not support", "not supported", "not available", "unknown parameter")
@@ -252,7 +255,9 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
                     f"OpenAI response_format incompatible: {msg}",
                     retryable=True,
                 )
-            if any(term in msg_lower for term in ("unsupported", "parameter", "extra_body", "unknown parameter")):
+            if is_adaptable_error_param(err_param) and any(
+                term in msg_lower for term in ("unsupported", "parameter", "extra_body", "unknown parameter")
+            ):
                 return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"OpenAI parameter incompatible: {msg}", retryable=True)
             return ProviderError(GatewayErrorCode.INVALID_REQUEST.value, f"OpenAI bad request (400): {msg}", retryable=False)
 

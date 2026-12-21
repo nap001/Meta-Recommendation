@@ -39,6 +39,8 @@ from openai import AsyncAzureOpenAI, AsyncOpenAI, AzureOpenAI, OpenAI
 from llm_gateway.adapters.base import (
     BaseLLMAdapter,
     RawAdapterResponse,
+    extract_provider_error_metadata,
+    is_adaptable_error_param,
     is_quota_exhausted_error,
     is_unsupported_response_format_error,
     parse_retry_after_seconds,
@@ -276,6 +278,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
             exc, (httpx.NetworkError, httpx.RemoteProtocolError, ConnectionError)
         ):
             return TransportError(GatewayErrorCode.CONNECT_ERROR.value, f"Provider connection error: {exc}", retryable=True)
+        err_param, _, _, _ = extract_provider_error_metadata(exc)
         if _is_unsupported_tools_error(exc_str):
             return CompatibilityError(
                 GatewayErrorCode.UNSUPPORTED_TOOLS.value,
@@ -288,7 +291,9 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 f"Provider does not support response_format: {exc}",
                 retryable=True,
             )
-        if "unsupported" in exc_str or "does not support" in exc_str or "not supported" in exc_str or "extra_body" in exc_str:
+        if is_adaptable_error_param(err_param) and (
+            "unsupported" in exc_str or "does not support" in exc_str or "not supported" in exc_str or "extra_body" in exc_str
+        ):
             return CompatibilityError(GatewayErrorCode.UNSUPPORTED_PARAMETER.value, f"Parameter incompatible with provider: {exc}", retryable=True)
         if "authentication" in exc_str:
             return ProviderError(GatewayErrorCode.AUTH_FAILED.value, f"Provider authentication failed: {exc}", retryable=False)

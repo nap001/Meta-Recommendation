@@ -1545,3 +1545,209 @@ def test_probe_providers_prints_last_attempt_error_on_attempt_budget_exhausted(m
     assert "Error:  attempt_budget_exhausted: Max physical attempts (1) reached" in captured
     assert "Last Attempt (rate_limited):" in captured
     assert "500 RPM exceeded on upstream" in captured
+
+
+# ── 7. Real OpenAI SDK Structured Metadata & Unrelated Param Regressions ────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_real_openai_sdk_flat_body_response_format_param_triggers_single_compat_retry(mode):
+    """Edge Case 1: Real OpenAI SDK unwraps body['error'] onto BadRequestError.body."""
+    from openai import AsyncOpenAI, OpenAI
+
+    seen_payloads: List[Dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen_payloads.append(body)
+        if len(seen_payloads) == 1:
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Invalid parameter value",
+                        "type": "invalid_request_error",
+                        "param": "response_format",
+                        "code": "invalid_parameter",
+                    }
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-rf-retry-ok",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": '{"ok": true}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17},
+            },
+        )
+
+    adapter = OpenAICompatibleAdapter(provider_id=ProviderId.GROQ.value, api_key="gsk-test")
+    if mode == "sync":
+        sdk = OpenAI(
+            api_key="gsk-test",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        adapter._get_sync_client = lambda is_azure=False, timeout_seconds=15.0: sdk  # type: ignore[method-assign]
+    else:
+        sdk = AsyncOpenAI(
+            api_key="gsk-test",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        adapter._get_async_client = lambda is_azure=False, timeout_seconds=15.0: sdk  # type: ignore[method-assign]
+
+    clock = FakeClock()
+    engine = create_engine(clock=clock, jitter_fn=lambda _: 0.01)
+    engine.register_adapter(ProviderId.GROQ.value, adapter)
+
+    req = _make_request(
+        response_contract=ResponseContractV1(
+            kind=ResponseKind.JSON,
+            json_schema={"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+        ),
+        routing_policy=RoutingPolicyV1(
+            mode=RoutingMode.BASELINE,
+            baseline_route=RouteV1(
+                provider_id=ProviderId.GROQ.value,
+                model_id="openai/gpt-oss-120b",
+                policy_leg=PolicyLeg.BASELINE,
+            ),
+            fallback_routes=[],
+        ),
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=3, max_cost_usd=1.0),
+    )
+
+    res = engine.invoke_llm(req) if mode == "sync" else await engine.invoke_llm_async(req)
+
+    assert res.status == ResultStatus.SUCCEEDED
+    assert res.output is not None and res.output.json_payload == {"ok": True}
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0].get("response_format") == {"type": "json_object"}
+    assert "response_format" not in seen_payloads[1]
+    assert seen_payloads[1]["temperature"] == seen_payloads[0]["temperature"]
+    assert seen_payloads[1]["messages"] == seen_payloads[0]["messages"]
+    assert len(res.attempts) == 2
+    assert res.attempts[0].outcome == AttemptOutcome.COMPATIBILITY_ERROR
+    assert res.attempts[0].error_code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+    assert res.attempts[1].outcome == AttemptOutcome.SUCCESS
+    assert res.attempts[1].attempt_kind == AttemptKind.COMPATIBILITY_RETRY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_real_openai_sdk_unrelated_param_messages_never_strips_response_format_or_retries(mode):
+    """Edge Case 2: param='messages' mentioning response_format must NOT trigger compat retry."""
+    from openai import AsyncOpenAI, OpenAI
+
+    seen_payloads: List[Dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_payloads.append(json.loads(request.content))
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Invalid messages: response_format is not supported without the word 'json' in messages.",
+                    "type": "invalid_request_error",
+                    "param": "messages",
+                    "code": "invalid_request_error",
+                }
+            },
+        )
+
+    adapter = OpenAICompatibleAdapter(provider_id=ProviderId.GROQ.value, api_key="gsk-test")
+    if mode == "sync":
+        sdk = OpenAI(
+            api_key="gsk-test",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        adapter._get_sync_client = lambda is_azure=False, timeout_seconds=15.0: sdk  # type: ignore[method-assign]
+    else:
+        sdk = AsyncOpenAI(
+            api_key="gsk-test",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        adapter._get_async_client = lambda is_azure=False, timeout_seconds=15.0: sdk  # type: ignore[method-assign]
+
+    clock = FakeClock()
+    engine = create_engine(clock=clock, jitter_fn=lambda _: 0.01)
+    engine.register_adapter(ProviderId.GROQ.value, adapter)
+
+    req = _make_request(
+        response_contract=ResponseContractV1(
+            kind=ResponseKind.JSON,
+            json_schema={"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+        ),
+        routing_policy=RoutingPolicyV1(
+            mode=RoutingMode.BASELINE,
+            baseline_route=RouteV1(
+                provider_id=ProviderId.GROQ.value,
+                model_id="openai/gpt-oss-120b",
+                policy_leg=PolicyLeg.BASELINE,
+            ),
+            fallback_routes=[],
+        ),
+        budget=BudgetConfigV1(deadline_ms=10_000, max_physical_attempts=3, max_cost_usd=1.0),
+    )
+
+    res = engine.invoke_llm(req) if mode == "sync" else await engine.invoke_llm_async(req)
+
+    # Exactly 1 attempt: no stripping of response_format and no compatibility retry
+    assert len(seen_payloads) == 1
+    assert seen_payloads[0].get("response_format") == {"type": "json_object"}
+    assert res.status == ResultStatus.FAILED
+    assert len(res.attempts) == 1
+    assert res.attempts[0].outcome == AttemptOutcome.PROVIDER_ERROR
+    assert res.attempts[0].error_code == GatewayErrorCode.PROVIDER_4XX.value
+
+
+def test_openai_base_adapter_handles_nested_response_format_and_unrelated_messages_param():
+    base = OpenAIBaseAdapter()
+
+    # 1. Nested body with param="response_format", code="invalid_parameter" -> UNSUPPORTED_RESPONSE_FORMAT
+    rf_err = base._handle_http_error(
+        400,
+        {
+            "error": {
+                "message": "Invalid parameter value",
+                "type": "invalid_request_error",
+                "param": "response_format",
+                "code": "invalid_parameter",
+            }
+        },
+    )
+    assert isinstance(rf_err, CompatibilityError)
+    assert rf_err.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
+
+    # 2. Nested body with param="messages" mentioning response_format -> non-retryable INVALID_REQUEST
+    msg_err = base._handle_http_error(
+        400,
+        {
+            "error": {
+                "message": "Invalid messages: response_format is not supported without json keyword.",
+                "type": "invalid_request_error",
+                "param": "messages",
+                "code": "invalid_request_error",
+            }
+        },
+    )
+    assert isinstance(msg_err, ProviderError)
+    assert msg_err.code == GatewayErrorCode.INVALID_REQUEST.value
+    assert msg_err.retryable is False

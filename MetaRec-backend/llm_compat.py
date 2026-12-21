@@ -139,8 +139,12 @@ def _error_text(exc: Exception) -> str:
 
 def _adapt_request_from_error(request: Dict[str, Any], exc: Exception) -> str | None:
     """Adapt one unsupported parameter, returning its name when changed."""
-    from llm_gateway.adapters.base import is_unsupported_response_format_error
+    from llm_gateway.adapters.base import (
+        extract_provider_error_metadata,
+        is_unsupported_response_format_error,
+    )
 
+    err_param, _, _, _ = extract_provider_error_metadata(exc)
     message = _error_text(exc)
     unsupported = any(
         token in message for token in ("unsupported", "does not support", "not supported", "only the default")
@@ -150,12 +154,20 @@ def _adapt_request_from_error(request: Dict[str, Any], exc: Exception) -> str | 
         request.pop("response_format", None)
         return "response_format"
 
-    if "temperature" in request and "temperature" in message and unsupported:
+    if (
+        "temperature" in request
+        and (not err_param or err_param == "temperature")
+        and "temperature" in message
+        and unsupported
+    ):
         request.pop("temperature", None)
         return "temperature"
 
-    if "max_tokens" in request and "max_tokens" in message and (
-        unsupported or "max_completion_tokens" in message
+    if (
+        "max_tokens" in request
+        and (not err_param or err_param in ("max_tokens", "max_completion_tokens"))
+        and "max_tokens" in message
+        and (unsupported or "max_completion_tokens" in message)
     ):
         _use_max_completion_tokens(request)
         return "max_tokens"

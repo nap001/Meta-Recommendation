@@ -244,3 +244,140 @@ def test_sanitized_tool_name_collisions_stay_distinct():
     assert len(set(wire_names)) == 2 and "a_b" in wire_names
     # The colliding dotted name restores to its original, not to "a_b".
     assert completion.choices[0].message.tool_calls[0].function.name == "a.b"
+
+
+# --- Real OpenAI SDK response_format compatibility edge cases ---------------
+
+
+def _ok_json_response(model: str = "glm-5.2") -> dict:
+    return {
+        "id": "chatcmpl-rf-ok",
+        "object": "chat.completion",
+        "created": 0,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": '{"status": "ok"}'},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_real_openai_sdk_response_format_invalid_parameter_retries_without_response_format(mode):
+    from openai import AsyncOpenAI
+
+    captured = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        captured.append(body)
+        if len(captured) == 1:
+            return httpx.Response(
+                400,
+                json={
+                    "error": {
+                        "message": "Invalid parameter value",
+                        "type": "invalid_request_error",
+                        "param": "response_format",
+                        "code": "invalid_parameter",
+                    }
+                },
+            )
+        return httpx.Response(200, json=_ok_json_response(body["model"]))
+
+    if mode == "sync":
+        client = OpenAI(
+            api_key="test-key",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        resp = create_chat_completion(
+            client,
+            model="glm-5.2",
+            messages=[{"role": "user", "content": "Return JSON"}],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+        )
+    else:
+        client = AsyncOpenAI(
+            api_key="test-key",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        resp = await create_chat_completion_async(
+            client,
+            model="glm-5.2",
+            messages=[{"role": "user", "content": "Return JSON"}],
+            temperature=0.2,
+            response_format={"type": "json_object"},
+        )
+
+    assert resp.choices[0].message.content == '{"status": "ok"}'
+    assert len(captured) == 2
+    assert captured[0]["response_format"] == {"type": "json_object"}
+    assert "response_format" not in captured[1]
+    assert captured[1]["temperature"] == 0.2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_real_openai_sdk_messages_param_error_mentioning_response_format_does_not_retry(mode):
+    from openai import AsyncOpenAI, BadRequestError
+
+    captured = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Invalid messages: response_format is not supported and temperature is unsupported here.",
+                    "type": "invalid_request_error",
+                    "param": "messages",
+                    "code": "invalid_request_error",
+                }
+            },
+        )
+
+    if mode == "sync":
+        client = OpenAI(
+            api_key="test-key",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        )
+        with pytest.raises(BadRequestError):
+            create_chat_completion(
+                client,
+                model="glm-5.2",
+                messages=[{"role": "user", "content": "hi"}],
+                temperature=0.2,
+                response_format={"type": "json_object"},
+            )
+    else:
+        client = AsyncOpenAI(
+            api_key="test-key",
+            base_url="https://example.test/v1",
+            max_retries=0,
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        with pytest.raises(BadRequestError):
+            await create_chat_completion_async(
+                client,
+                model="glm-5.2",
+                messages=[{"role": "user", "content": "hi"}],
+                temperature=0.2,
+                response_format={"type": "json_object"},
+            )
+
+    assert len(captured) == 1
+    assert captured[0]["response_format"] == {"type": "json_object"}
+    assert captured[0]["temperature"] == 0.2

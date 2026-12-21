@@ -8,7 +8,11 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
+from llm_gateway.adapters.base import (
+    BaseLLMAdapter,
+    RawAdapterResponse,
+    is_unsupported_response_format_error,
+)
 from llm_gateway.constants import (
     DegradationReason,
     GatewayErrorCode,
@@ -425,7 +429,7 @@ def run_attempt_loop_sync(
                 exc_lower = str(exc).lower()
                 if (
                     exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
-                    or "response_format" in exc_lower
+                    or is_unsupported_response_format_error(exc, message=exc_lower)
                 ):
                     if "response_format" in adaptations["removed_params"]:
                         break
@@ -724,7 +728,7 @@ async def run_attempt_loop_async(
                 exc_lower = str(exc).lower()
                 if (
                     exc.code == GatewayErrorCode.UNSUPPORTED_RESPONSE_FORMAT.value
-                    or "response_format" in exc_lower
+                    or is_unsupported_response_format_error(exc, message=exc_lower)
                 ):
                     if "response_format" in adaptations["removed_params"]:
                         break

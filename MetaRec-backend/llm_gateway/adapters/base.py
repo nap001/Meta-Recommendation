@@ -68,6 +68,51 @@ _QUOTA_EXHAUSTED_PHRASES = (
     "credit balance is too low",
 )
 
+ADAPTABLE_COMPAT_PARAMS = frozenset({
+    "temperature",
+    "max_tokens",
+    "max_completion_tokens",
+    "seed",
+    "stop",
+    "extra_body",
+    "response_format",
+})
+
+
+def extract_provider_error_metadata(
+    exc: Optional[BaseException] = None,
+    *,
+    error_data: Any = None,
+) -> tuple[str, str, str, str]:
+    """Extract normalized ``(param, code, type, message)`` from nested HTTP JSON or flat SDK error bodies.
+
+    The OpenAI SDK unwraps ``{"error": {...}}`` and stores the inner object directly on
+    ``APIStatusError.body`` (and exposes ``.param`` / ``.code`` / ``.type`` attributes),
+    whereas raw HTTP JSON payloads keep ``{"error": {...}}`` nested.
+    """
+    body = error_data if error_data is not None else getattr(exc, "body", None)
+    err_obj: Optional[Dict[str, Any]] = None
+    if isinstance(body, dict):
+        nested = body.get("error")
+        err_obj = nested if isinstance(nested, dict) else body
+
+    def _norm(key: str) -> str:
+        val = err_obj.get(key) if err_obj else None
+        if val is None and exc is not None:
+            val = getattr(exc, key, None)
+        return str(val or "").strip().lower()
+
+    return _norm("param"), _norm("code"), _norm("type"), _norm("message")
+
+
+def is_adaptable_error_param(err_param: str) -> bool:
+    """Return True if a structured ``error.param`` is absent or targets a gateway-adaptable parameter."""
+    if not err_param:
+        return True
+    if err_param in ADAPTABLE_COMPAT_PARAMS:
+        return True
+    return err_param.startswith("response_format.")
+
 
 def is_quota_exhausted_error(
     exc: Optional[BaseException] = None,
@@ -82,15 +127,7 @@ def is_quota_exhausted_error(
     ``code='credit_balance_exhausted'``). Billing exhaustion will never succeed on same-route
     backoff retries and should fail over immediately as a non-retryable ``ProviderError``.
     """
-    body = error_data if error_data is not None else getattr(exc, "body", None)
-    err_obj: Optional[Dict[str, Any]] = None
-    if isinstance(body, dict):
-        nested = body.get("error")
-        err_obj = nested if isinstance(nested, dict) else body
-
-    err_type = str((err_obj.get("type") if err_obj else None) or getattr(exc, "type", None) or "").strip().lower()
-    err_code = str((err_obj.get("code") if err_obj else None) or getattr(exc, "code", None) or "").strip().lower()
-    err_msg = str((err_obj.get("message") if err_obj else None) or "").strip().lower()
+    _, err_code, err_type, err_msg = extract_provider_error_metadata(exc, error_data=error_data)
 
     if err_type in _QUOTA_EXHAUSTED_TOKENS or err_code in _QUOTA_EXHAUSTED_TOKENS:
         return True
@@ -110,13 +147,10 @@ def is_unsupported_response_format_error(
 
     Avoids false positives on unrelated HTTP 400 errors that merely mention ``response_format``
     (e.g., ``"response_format was accepted, but ..."`` or prompt requirements on ``messages``).
+    Supports both raw nested ``{"error": {...}}`` JSON bodies and the OpenAI SDK's unwrapped
+    flat ``BadRequestError.body`` / ``exc.param`` / ``exc.code`` attributes.
     """
-    body = error_data if error_data is not None else getattr(exc, "body", None)
-    err_obj = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else None
-
-    err_param = str(err_obj.get("param") or "").strip().lower() if err_obj else ""
-    err_code = str(err_obj.get("code") or "").strip().lower() if err_obj else ""
-    err_msg = str(err_obj.get("message") or "").strip().lower() if err_obj else ""
+    err_param, err_code, _, err_msg = extract_provider_error_metadata(exc, error_data=error_data)
 
     text_parts = [p for p in (message, err_msg, str(exc) if exc is not None else None) if p]
     text = " ".join(text_parts).lower()
