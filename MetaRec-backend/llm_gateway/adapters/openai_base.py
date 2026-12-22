@@ -13,6 +13,7 @@ from llm_gateway.adapters.base import (
     BaseLLMAdapter,
     RawAdapterResponse,
     extract_provider_error_metadata,
+    extract_usage_tokens,
     is_adaptable_error_param,
     is_quota_exhausted_error,
     is_unsupported_response_format_error,
@@ -159,19 +160,7 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
                     }
                 )
 
-        usage = data.get("usage")
-        if usage is not None:
-            p_tokens = usage.get("prompt_tokens")
-            c_tokens = usage.get("completion_tokens")
-            t_tokens = usage.get("total_tokens") or (
-                (p_tokens + c_tokens) if p_tokens is not None and c_tokens is not None else None
-            )
-            is_reported = p_tokens is not None
-        else:
-            p_tokens = None
-            c_tokens = None
-            t_tokens = None
-            is_reported = False
+        p_tokens, c_tokens, t_tokens, is_reported = extract_usage_tokens(data.get("usage"))
 
         return RawAdapterResponse(
             text=text,

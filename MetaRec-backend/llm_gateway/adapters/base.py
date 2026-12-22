@@ -107,6 +107,86 @@ def extract_provider_error_metadata(
     return _norm("param"), _norm("code"), _norm("type"), _norm("message")
 
 
+def _usage_field(usage: Any, *names: str) -> Any:
+    for name in names:
+        value = usage.get(name) if isinstance(usage, dict) else getattr(usage, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _token_count(value: Any) -> Optional[int]:
+    """Return a non-negative int token count, or ``None`` when absent/unparseable."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
+def extract_usage_tokens(usage: Any) -> tuple[Optional[int], Optional[int], Optional[int], bool]:
+    """Normalise an SDK/JSON ``usage`` object into ``(prompt, completion, total, is_reported)``.
+
+    Usage counts as *reported* when **any** token field is present (prompt-only,
+    completion-only, or total-only), so partial usage is never silently dropped.
+    Missing ``total`` is derived from whichever components are available.
+    """
+    if usage is None:
+        return None, None, None, False
+    prompt = _token_count(_usage_field(usage, "prompt_tokens", "input_tokens"))
+    completion = _token_count(_usage_field(usage, "completion_tokens", "output_tokens"))
+    total = _token_count(_usage_field(usage, "total_tokens"))
+    if not total and (prompt is not None or completion is not None):
+        total = (prompt or 0) + (completion or 0)
+    is_reported = prompt is not None or completion is not None or total is not None
+    return prompt, completion, total, is_reported
+
+
+def _find_usage_in_payload(payload: Any) -> Any:
+    if isinstance(payload, list) and payload:
+        payload = payload[0]
+    if not isinstance(payload, dict):
+        return None
+    usage = payload.get("usage")
+    if usage is None and isinstance(payload.get("error"), dict):
+        usage = payload["error"].get("usage")
+    return usage
+
+
+def extract_error_usage(exc: BaseException) -> tuple[Optional[int], Optional[int], Optional[int], bool]:
+    """Best-effort usage extraction from an SDK HTTP error (``usage`` attr, ``.body``, or response JSON).
+
+    The OpenAI SDK unwraps ``{"error": {...}}`` into ``exc.body``, so a top-level sibling
+    ``usage`` object is only reachable through ``exc.response.json()``.
+    """
+    candidates: List[Any] = [getattr(exc, "usage", None), _find_usage_in_payload(getattr(exc, "body", None))]
+    response = getattr(exc, "response", None)
+    if response is not None:
+        try:
+            candidates.append(_find_usage_in_payload(response.json()))
+        except Exception:
+            pass
+    for usage in candidates:
+        prompt, completion, total, reported = extract_usage_tokens(usage)
+        if reported:
+            return prompt, completion, total, True
+    return None, None, None, False
+
+
+def attach_usage_to_error(exc: BaseException, source: Optional[BaseException] = None) -> BaseException:
+    """Copy reported usage from ``source`` (default ``exc``) onto ``exc`` so the engine can ledger it."""
+    prompt, completion, total, reported = extract_error_usage(source if source is not None else exc)
+    if reported:
+        for attr, value in (("prompt_tokens", prompt), ("completion_tokens", completion), ("total_tokens", total)):
+            try:
+                setattr(exc, attr, value)
+            except Exception:
+                pass
+    return exc
+
+
 def is_adaptable_error_param(err_param: str) -> bool:
     """Return True if a structured ``error.param`` is absent or targets a gateway-adaptable parameter."""
     if not err_param:

@@ -9,7 +9,12 @@ import uuid
 from typing import Any, Dict, List, Optional
 import httpx
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
+from llm_gateway.adapters.base import (
+    BaseLLMAdapter,
+    RawAdapterResponse,
+    extract_usage_tokens,
+    parse_retry_after_seconds,
+)
 from llm_gateway.constants import (
     AUTH_HTTP_STATUSES,
     DEFAULT_ANTHROPIC_BASE_URL,
@@ -214,17 +219,7 @@ class AnthropicAdapter(BaseLLMAdapter):
                 )
 
         text = "".join(text_pieces) if text_pieces else None
-        usage = data.get("usage")
-        if usage is not None:
-            p_tokens = usage.get("input_tokens")
-            c_tokens = usage.get("output_tokens")
-            t_tokens = (p_tokens + c_tokens) if (p_tokens is not None and c_tokens is not None) else None
-            is_reported = p_tokens is not None
-        else:
-            p_tokens = None
-            c_tokens = None
-            t_tokens = None
-            is_reported = False
+        p_tokens, c_tokens, t_tokens, is_reported = extract_usage_tokens(data.get("usage"))
 
         return RawAdapterResponse(
             text=text,

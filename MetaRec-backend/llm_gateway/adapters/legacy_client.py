@@ -27,7 +27,13 @@ import contextvars
 from contextlib import contextmanager
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
-from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse, parse_retry_after_seconds
+from llm_gateway.adapters.base import (
+    BaseLLMAdapter,
+    RawAdapterResponse,
+    attach_usage_to_error,
+    extract_usage_tokens,
+    parse_retry_after_seconds,
+)
 from llm_gateway.constants import GatewayErrorCode, HTTP_STATUS_OK
 from llm_gateway.contracts import LLMRequestV1, RouteV1
 from llm_gateway.errors import CompatibilityError, ProviderError, TransportError
@@ -79,13 +85,21 @@ def _field(obj: Any, name: str) -> Any:
     return getattr(obj, name, None)
 
 
-def _optional_int(value: Any) -> Optional[int]:
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+def _content_text(content: Any) -> Optional[str]:
+    """Flatten string or list-valued message content (legacy ``llm_service`` parity)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        parts: List[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+                continue
+            piece = _field(item, "text") or _field(item, "content")
+            if isinstance(piece, str):
+                parts.append(piece)
+        return "".join(parts)
+    return None
 
 
 def parse_legacy_response(response: Any, model: str) -> RawAdapterResponse:
@@ -101,8 +115,7 @@ def parse_legacy_response(response: Any, model: str) -> RawAdapterResponse:
     if isinstance(choices, (list, tuple)) and choices:
         message = _field(choices[0], "message")
         if message is not None:
-            content = _field(message, "content")
-            text = content if isinstance(content, str) else None
+            text = _content_text(_field(message, "content"))
             for tc in _field(message, "tool_calls") or []:
                 function = _field(tc, "function")
                 if function is None:
@@ -118,14 +131,14 @@ def parse_legacy_response(response: Any, model: str) -> RawAdapterResponse:
                     }
                 )
 
-    usage = _field(response, "usage")
-    prompt_tokens = completion_tokens = total_tokens = None
-    if usage is not None:
-        prompt_tokens = _optional_int(_field(usage, "prompt_tokens"))
-        completion_tokens = _optional_int(_field(usage, "completion_tokens"))
-        total_tokens = _optional_int(_field(usage, "total_tokens"))
-        if not total_tokens and prompt_tokens is not None and completion_tokens is not None:
-            total_tokens = prompt_tokens + completion_tokens
+        if text is None:
+            # Legacy completions-style payloads expose ``choices[0].text``.
+            legacy_text = _field(choices[0], "text")
+            text = legacy_text if isinstance(legacy_text, str) else None
+
+    prompt_tokens, completion_tokens, total_tokens, is_usage_reported = extract_usage_tokens(
+        _field(response, "usage")
+    )
 
     provider_request_id = _field(response, "id")
     return RawAdapterResponse(
@@ -134,7 +147,7 @@ def parse_legacy_response(response: Any, model: str) -> RawAdapterResponse:
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         total_tokens=total_tokens,
-        is_usage_reported=prompt_tokens is not None,
+        is_usage_reported=is_usage_reported,
         http_status=HTTP_STATUS_OK,
         provider_request_id=provider_request_id if isinstance(provider_request_id, str) else None,
         model=model,
@@ -165,6 +178,9 @@ class LegacyClientAdapter(BaseLLMAdapter):
         """Map an SDK exception to the gateway taxonomy (or return it unchanged)."""
         self.last_exception = exc
         self.last_error_was_adaptation = False
+        # Usage reported on the failed SDK call must survive translation so the engine
+        # ledgers it and counts it against the cumulative token budget.
+        attach_usage_to_error(exc)
 
         if self._adapt_fn is not None:
             adapted = self._adapt_fn(self.wire_request, exc)
@@ -177,9 +193,12 @@ class LegacyClientAdapter(BaseLLMAdapter):
                 )
                 # The engine keys its compatibility retry on the error code and
                 # adapted field name ("response_format" / "temperature" / "max_tokens").
-                return CompatibilityError(
-                    error_code,
-                    f"Provider rejected parameter '{adapted}'; request adapted for retry",
+                return attach_usage_to_error(
+                    CompatibilityError(
+                        error_code,
+                        f"Provider rejected parameter '{adapted}'; request adapted for retry",
+                    ),
+                    exc,
                 )
 
         code = classify_transport_error(exc)
@@ -189,12 +208,15 @@ class LegacyClientAdapter(BaseLLMAdapter):
                 if code == GatewayErrorCode.RATE_LIMITED.value
                 else None
             )
-            return TransportError(
-                code,
-                f"Transport failure ({type(exc).__name__})",
-                retryable=True,
-                retry_after_seconds=retry_after,
-                http_status=getattr(exc, "status_code", None),
+            return attach_usage_to_error(
+                TransportError(
+                    code,
+                    f"Transport failure ({type(exc).__name__})",
+                    retryable=True,
+                    retry_after_seconds=retry_after,
+                    http_status=getattr(exc, "status_code", None),
+                ),
+                exc,
             )
         return exc
 

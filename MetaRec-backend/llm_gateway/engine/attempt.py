@@ -492,6 +492,12 @@ def run_attempt_loop_sync(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 # Keep the adapter's stable taxonomy code (auth_failed, provider_4xx, ...).
                 pe = exc if isinstance(exc, ProviderError) else ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
+                if pe is not exc:
+                    # Preserve any usage the adapter attached to the raw exception (failed attempts still consume tokens).
+                    for usage_attr in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                        usage_val = getattr(exc, usage_attr, None)
+                        if usage_val is not None:
+                            setattr(pe, usage_attr, usage_val)
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     AttemptOutcome.PROVIDER_ERROR, error=pe
@@ -791,6 +797,12 @@ async def run_attempt_loop_async(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 # Keep the adapter's stable taxonomy code (auth_failed, provider_4xx, ...).
                 pe = exc if isinstance(exc, ProviderError) else ProviderError(GatewayErrorCode.PROVIDER_ERROR.value, str(exc))
+                if pe is not exc:
+                    # Preserve any usage the adapter attached to the raw exception (failed attempts still consume tokens).
+                    for usage_attr in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                        usage_val = getattr(exc, usage_attr, None)
+                        if usage_val is not None:
+                            setattr(pe, usage_attr, usage_val)
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     AttemptOutcome.PROVIDER_ERROR, error=pe
