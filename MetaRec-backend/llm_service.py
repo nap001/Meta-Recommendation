@@ -1520,6 +1520,7 @@ async def generate_confirmation_payload(
     guide_missing_preferences: bool = False,
     model: str = LLM_MODEL,
     max_text_retries: Optional[int] = None,
+    policy_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Generate a natural, domain-aware confirmation message for ANY recommendation
     domain. Restaurant/movie/music/book/product all flow through one path: a generic
@@ -1532,6 +1533,20 @@ async def generate_confirmation_payload(
     ``quick_actions`` when the model can safely map one missing preference
     dimension to structured button choices.
     """
+    from llm_compat import _adapt_request_from_error, prepare_chat_completion_request
+    from llm_gateway.adapters.legacy_client import LegacyClientAdapter, bind_legacy_adapter
+    from llm_gateway.constants import POLICY_TAG_CONFIRMATION_PAYLOAD
+    from llm_gateway.contracts import ResponseContractV1, ResponseKind, ResultStatus
+    from llm_gateway.legacy_shim import build_legacy_request, get_legacy_shim_engine
+    from llm_gateway.validation import (
+        CONFIRMATION_PAYLOAD_SCHEMA_ID,
+        ConfirmationNormalizationContext,
+        create_wp5_external_validation_hook,
+        register_wp5_semantic_validators,
+        resolve_response_schema,
+    )
+    from llm_gateway.validators import ValidatorRegistry
+
     model = _resolve_model(model)
     domain_label = _humanize_domain_label(domain, language)
     prefs_text = _summarize_preferences_for_confirmation(preferences, language)
@@ -1549,47 +1564,60 @@ async def generate_confirmation_payload(
         max_text_retries,
         default=int(os.getenv("LLM_MAX_FORMAT_RETRIES", "2"))
     )
-    max_tokens = _get_text_max_tokens()
-    for attempt in range(max_retries + 1):
-        try:
-            messages = [{"role": "user", "content": prompt}]
-            try:
-                response = await create_chat_completion_async(
-                    client,
-                    model=model,
-                    messages=messages,
-                    temperature=0.8,
-                    max_tokens=max_tokens,
-                    response_format={"type": "json_object"},
-                )
-            except Exception as format_exc:
-                if "response_format" not in str(format_exc).lower():
-                    raise
-                response = await create_chat_completion_async(
-                    client,
-                    model=model,
-                    messages=messages,
-                    temperature=0.8,
-                    max_tokens=max_tokens,
-                )
-            record_response_usage(response, _resolve_model(model))
-            content = _extract_message_content(response)
-            if content:
-                return _parse_confirmation_generation(
-                    content,
-                    domain=domain,
-                    fallback_message=fallback_message,
-                    language=language,
-                )
-            raise ValueError(
-                f"Empty confirmation content from model={model}; "
-                f"try increasing LLM_TEXT_MAX_TOKENS or using a non-reasoning chat model"
+    try:
+        entry = resolve_response_schema(CONFIRMATION_PAYLOAD_SCHEMA_ID)
+        if entry is None:
+            raise RuntimeError("Confirmation response schema is not registered.")
+        contract = ResponseContractV1(
+            kind=entry.kind,
+            schema_id=CONFIRMATION_PAYLOAD_SCHEMA_ID,
+            json_schema=entry.schema(),
+            semantic_validator_id=entry.semantic_validator_id,
+            validator_inputs={"allowed_preference_patch_keys": sorted(_allowed_quick_action_keys(domain))},
+            allow_empty=entry.allow_empty,
+        )
+        registry = ValidatorRegistry()
+        register_wp5_semantic_validators(registry)
+        hook = create_wp5_external_validation_hook(
+            registry=registry,
+            confirmation_context=ConfirmationNormalizationContext(
+                language="zh" if language == "zh" else "en",
+                fallback_message=fallback_message,
+            ),
+        )
+        wire = prepare_chat_completion_request(
+            model=model,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.8,
+            max_tokens=_get_text_max_tokens(),
+            response_format={"type": "json_object"},
+        )
+        request = build_legacy_request(
+            wire,
+            meta_fields={
+                "policy_tag": POLICY_TAG_CONFIRMATION_PAYLOAD,
+                "response_contract": contract,
+                # Only the caller can supply authoritative routing context.
+                "policy_context": policy_context,
+            },
+        )
+        engine = get_legacy_shim_engine()
+        with bind_legacy_adapter(LegacyClientAdapter(client, wire, _adapt_request_from_error)):
+            result = await engine.invoke_llm_async(
+                request, validator_hook=hook, max_validation_retries=max_retries
             )
-        except Exception as e:
-            if attempt < max_retries and type(e).__name__ in {"JSONDecodeError", "ValueError", "TypeError"}:
-                continue
-            print(f"Error generating confirmation message: {_format_llm_exception(e)}")
-            return {"message": fallback_message}
+
+        # The gateway records every attempt and releases only validated output.
+        if (
+            result.status in (ResultStatus.SUCCEEDED, ResultStatus.DEGRADED)
+            and result.output is not None
+            and result.output.kind == ResponseKind.JSON
+            and isinstance(result.output.json_payload, dict)
+        ):
+            return result.output.json_payload
+    except Exception as exc:
+        print(f"Error generating confirmation message: {_format_llm_exception(exc)}")
+    return {"message": fallback_message}
 
 
 async def generate_confirmation_message(

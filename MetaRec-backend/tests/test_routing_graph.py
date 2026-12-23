@@ -1065,7 +1065,7 @@ async def test_service_uses_routing_graph_for_generic_domain_confirmation():
     # A non-restaurant domain now also gets a natural confirmation message
     # (one analyze call + one confirmation-message call).
     service, fake_client = make_service(
-        [query_intent_json(), "Sure — looking for a relaxing music playlist. Is that correct?"]
+        [query_intent_json(), json.dumps({"message": "Sure — looking for a relaxing music playlist. Is that correct?"})]
     )
 
     result = await service.handle_user_request_async(
@@ -1190,7 +1190,7 @@ async def test_service_hotel_ambiguous_location_uses_profile_context():
         },
         ensure_ascii=False,
     )
-    service, fake_client = make_service([intent_payload, "Looking for a hotel in Chinatown, Singapore. Is that correct?"])
+    service, fake_client = make_service([intent_payload, json.dumps({"message": "Looking for a hotel in Chinatown, Singapore. Is that correct?"})])
     service.profile_repository = _ProfileRepo()
 
     result = await service.handle_user_request_async(
@@ -1426,9 +1426,9 @@ async def test_new_generic_query_replaces_open_confirmation_domain():
     service, _ = make_service(
         [
             music_intent,
-            "Looking for Daft Punk music. Is that correct?",
+            json.dumps({"message": "Looking for Daft Punk music. Is that correct?"}),
             movie_intent,
-            "Looking for a science fiction movie. Is that correct?",
+            json.dumps({"message": "Looking for a science fiction movie. Is that correct?"}),
         ]
     )
 
@@ -1481,9 +1481,9 @@ async def test_generic_refinement_overlays_non_restaurant_preferences():
     service, _ = make_service(
         [
             movie_intent,
-            "Looking for a science fiction movie. Is that correct?",
+            json.dumps({"message": "Looking for a science fiction movie. Is that correct?"}),
             refine_intent,
-            "Looking for a comedy movie. Is that correct?",
+            json.dumps({"message": "Looking for a comedy movie. Is that correct?"}),
         ]
     )
 
