@@ -15,9 +15,12 @@ The WP5 LLM Gateway sits above the provider SDKs (`OpenAI`, `AsyncOpenAI`, `Azur
 - **Fail-Closed Cost Routing (`llm_gateway/engine/routing.py`):**
   - Only two v1 tags are cheap-route eligible:
     - `conversation.summary` — requires authoritative `summary_safety_context.v1` with `contains_itinerary_state=False` and `request_mode=single_domain`.
-    - `confirmation.payload` — requires authoritative `confirmation_context.v1` with `contains_itinerary_state=False` and `request_mode=single_domain`.
+    - `confirmation.payload` — requires authoritative `confirmation_context.v1` with `contains_itinerary_state=False` and `request_mode=single_domain` (wired upstream from `request_orchestrator.py` through `service._create_confirmation_payload()`).
   - Context must pass strict type checks (`StrictBool`), registered producer-to-tag binding (`TAG_EXPECTED_CONTEXT_PRODUCERS`), version check (`1.0.0`), and freshness window (**300 seconds** max age, **5 seconds** max future skew).
   - All 12 high-risk call sites in `NEVER_CHEAP_ROUTE_TAGS` (gather actions, intent analysis, all 5 itinerary sites, restaurant agent plan/summary, debug endpoints) and any unknown tag **always** take `baseline_route`.
+- **Validator Fault Isolation & Opt-In Validation Repair (`llm_gateway/engine/validation_runner.py`, `llm_gateway/engine/repair.py`):**
+  - Unhandled exceptions escaping a validator hook (or invalid return types) are classified as terminal, non-retryable **`internal:validator_error`** (`InternalGatewayError`, sanitized error message without leaking secrets), ledgering the single physical attempt without burning retries, escalating routes, or penalizing healthy provider circuit breakers.
+  - Versioned validation-repair templates (`RepairTemplateV1`) are **opt-in** per invocation via `repair_template=` (default `None` preserves original-prompt reuse on enrolled legacy calls); applied template versions are recorded on `PhysicalAttemptV1.repair_template_id`.
 - **Exactly-Once Usage Accounting (`llm_usage.py`):**
   - Every physical provider invocation — including failed attempts with partial token usage, compatibility retries, validation repairs, discarded cheap attempts, and fallback legs — emits exactly one `UsageEvent` keyed by `attempt_id`.
   - Pre-call rejections (schema preflight, invalid tool scope, budget pre-check) invoke zero providers and record zero usage events.
@@ -226,7 +229,7 @@ Inspect execution outcomes without exposing prompt content:
 - **Per-Request Trace (`LLMResultV1`):**
   - `result.status`: `succeeded`, `degraded` (fallback/escalation released a valid output), or `failed`.
   - `result.selected_route`: `{provider_id, model_id, policy_leg}` for the released output.
-  - `result.attempts`: ordered `PhysicalAttemptV1[]` showing `attempt_id`, `attempt_kind`, `outcome`, `http_status`, `latency_ms`, `applied_adaptations`, `error_code`, `prompt_tokens`, `completion_tokens`, `cost_usd`, and `price_table_version`.
+  - `result.attempts`: ordered `PhysicalAttemptV1[]` showing `attempt_id`, `attempt_kind`, `outcome`, `http_status`, `latency_ms`, `applied_compatibility_changes`, `repair_template_id`, `error_code`, `prompt_tokens`, `completion_tokens`, `cost_usd`, and `price_table_version`.
   - `result.validation`: `{json_parse, json_schema, semantic, validator_id, errors}`.
   - `result.degradation`: `{reason_code, from_route, to_route, released_fallback}` when degraded.
 - **Aggregate Accounting (`UsageLedger`):**
