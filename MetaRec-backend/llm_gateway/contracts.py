@@ -291,6 +291,7 @@ class PhysicalAttemptV1(BaseModel):
     cost_usd: float = 0.0
     price_table_version: str = DEFAULT_PRICE_TABLE_VERSION
     applied_compatibility_changes: List[str] = Field(default_factory=list)
+    repair_template_id: Optional[str] = None
     error_code: Optional[str] = None
     error_message: Optional[str] = None
     validation_summary: Optional[ValidationSummaryV1] = None

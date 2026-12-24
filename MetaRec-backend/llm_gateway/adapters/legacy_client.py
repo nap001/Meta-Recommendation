@@ -169,10 +169,26 @@ class LegacyClientAdapter(BaseLLMAdapter):
         self.client = client
         self.wire_request = wire_request
         self._adapt_fn = adapt_fn
+        self._repair_messages: Optional[List[Dict[str, str]]] = None
         self.last_exception: Optional[BaseException] = None
         self.last_error_was_adaptation = False
         self.has_response = False
         self.raw_response: Any = None
+
+    def set_validation_repair(self, messages: Optional[List[Dict[str, str]]]) -> None:
+        """Attach or clear transient validation-repair messages without mutating ``wire_request``."""
+        self._repair_messages = [dict(m) for m in messages] if messages else None
+
+    def _execution_wire_request(self) -> Dict[str, Any]:
+        if not self._repair_messages:
+            return self.wire_request
+        payload = dict(self.wire_request)
+        base_messages = payload.get("messages")
+        if isinstance(base_messages, (list, tuple)):
+            payload["messages"] = list(base_messages) + [dict(m) for m in self._repair_messages]
+        else:
+            payload["messages"] = [dict(m) for m in self._repair_messages]
+        return payload
 
     def _translate(self, exc: Exception) -> Exception:
         """Map an SDK exception to the gateway taxonomy (or return it unchanged)."""
@@ -230,8 +246,9 @@ class LegacyClientAdapter(BaseLLMAdapter):
     def execute(self, request: LLMRequestV1, route: RouteV1, normalized_kwargs: Dict[str, Any]) -> RawAdapterResponse:
         if "model" in self.wire_request and route.model_id:
             self.wire_request["model"] = route.model_id
+        payload = self._execution_wire_request()
         try:
-            response = self.client.chat.completions.create(**self.wire_request)
+            response = self.client.chat.completions.create(**payload)
         except Exception as exc:
             translated = self._translate(exc)
             if translated is exc:
@@ -244,8 +261,9 @@ class LegacyClientAdapter(BaseLLMAdapter):
     ) -> RawAdapterResponse:
         if "model" in self.wire_request and route.model_id:
             self.wire_request["model"] = route.model_id
+        payload = self._execution_wire_request()
         try:
-            response = await self.client.chat.completions.create(**self.wire_request)
+            response = await self.client.chat.completions.create(**payload)
         except Exception as exc:
             translated = self._translate(exc)
             if translated is exc:
@@ -281,6 +299,11 @@ class LegacyClientDispatcher(BaseLLMAdapter):
                 f"No caller-supplied SDK client is bound for provider '{LEGACY_PROVIDER_ID}'",
             )
         return adapter
+
+    def set_validation_repair(self, messages: Optional[List[Dict[str, str]]]) -> None:
+        adapter = _ACTIVE_LEGACY_ADAPTER.get()
+        if adapter is not None:
+            adapter.set_validation_repair(messages)
 
     def execute(self, request: LLMRequestV1, route: RouteV1, normalized_kwargs: Dict[str, Any]) -> RawAdapterResponse:
         return self._active().execute(request, route, normalized_kwargs)

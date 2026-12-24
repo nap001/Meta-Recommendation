@@ -44,6 +44,7 @@ from llm_gateway.errors import (
 )
 from llm_gateway.registry import ProviderRegistry
 from llm_gateway.engine.projection import normalize_request_kwargs
+from llm_gateway.engine.repair import RepairTemplateV1, render_repair_messages
 from llm_gateway.engine.resilience import RouteCircuitBreaker, _jitter_sleep_seconds
 from llm_gateway.engine.validation_runner import (
     execute_validation_async,
@@ -84,6 +85,7 @@ def record_attempt(
     error: Optional[Exception] = None,
     applied_changes: Optional[List[str]] = None,
     validation_summary: Optional[ValidationSummaryV1] = None,
+    repair_template_id: Optional[str] = None,
 ) -> PhysicalAttemptV1:
     """Create a PhysicalAttemptV1 record and record in usage ledger."""
     attempt_id = f"att-{uuid.uuid4().hex[:12]}"
@@ -158,6 +160,7 @@ def record_attempt(
         cost_usd=cost_usd,
         price_table_version=resolved_price_table_version,
         applied_compatibility_changes=applied_changes or [],
+        repair_template_id=repair_template_id,
         error_code=error_code,
         error_message=error_msg,
         validation_summary=validation_summary,
@@ -195,6 +198,40 @@ def record_attempt(
     return attempt
 
 
+def _prepare_validation_repair_for_attempt(
+    request: LLMRequestV1,
+    att_kind: AttemptKind,
+    adaptations: Dict[str, Any],
+    repair_template: Optional[RepairTemplateV1],
+    adapter: BaseLLMAdapter,
+) -> Optional[str]:
+    """Configure adapter and projection repair state for this attempt; return template ID or None."""
+    adaptations.pop("repair_messages", None)
+    adaptations.pop("skip_generic_repair_prompt", None)
+    if att_kind != AttemptKind.VALIDATION_RETRY:
+        adaptations.pop("validation_repair", None)
+        adapter.set_validation_repair(None)
+        return None
+
+    if repair_template is None:
+        adapter.set_validation_repair(None)
+        return None
+
+    rendered = render_repair_messages(
+        repair_template,
+        request,
+        adaptations.get("validation_errors", ()),
+    )
+    if rendered:
+        adaptations["repair_messages"] = rendered
+        adapter.set_validation_repair(rendered)
+        return repair_template.full_id
+
+    adaptations["skip_generic_repair_prompt"] = True
+    adapter.set_validation_repair(None)
+    return None
+
+
 def log_privacy_safe(request: LLMRequestV1, label: str, content: str) -> None:
     """Log content only when prompt logging is permitted by the privacy policy."""
     if request.privacy.allow_prompt_logging:
@@ -220,6 +257,7 @@ def run_attempt_loop_sync(
     sleep_fn: Callable[[float], None] = time.sleep,
     jitter_fn: Callable[[int], float] = _jitter_sleep_seconds,
     max_validation_retries: Optional[int] = None,
+    repair_template: Optional[RepairTemplateV1] = None,
 ) -> Tuple[
     List[PhysicalAttemptV1],
     Optional[OutputPayloadV1],
@@ -340,6 +378,9 @@ def run_attempt_loop_sync(
             att_start_utc = time_fn()
             att_start_mono = monotonic_fn()
             adapter = get_adapter(route.provider_id)
+            active_repair_template_id = _prepare_validation_repair_for_attempt(
+                request, att_kind, adaptations, repair_template, adapter
+            )
             kwargs, san_mapping, proj = normalize_request_kwargs(request, route, adaptations, registry)
             last_projection = proj
 
@@ -373,6 +414,7 @@ def run_attempt_loop_sync(
                         registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                         AttemptOutcome.SUCCESS, resp=raw_resp, applied_changes=adaptations.get("removed_params"),
                         validation_summary=val_summary,
+                        repair_template_id=active_repair_template_id,
                     )
                     attempts.append(attempt)
                     selected_route = route
@@ -388,6 +430,7 @@ def run_attempt_loop_sync(
                         registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                         AttemptOutcome.VALIDATION_ERROR, resp=raw_resp, error=val_err,
                         validation_summary=val_summary,
+                        repair_template_id=active_repair_template_id,
                     )
                     attempts.append(attempt)
                     last_error = val_err
@@ -429,6 +472,7 @@ def run_attempt_loop_sync(
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     outcome, resp=raw_resp, error=exc, validation_summary=val_summary,
+                    repair_template_id=active_repair_template_id,
                 )
                 exc.last_attempt_id = attempt.attempt_id
                 attempts.append(attempt)
@@ -440,7 +484,8 @@ def run_attempt_loop_sync(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.COMPATIBILITY_ERROR, error=exc
+                    AttemptOutcome.COMPATIBILITY_ERROR, error=exc,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = exc
@@ -476,7 +521,8 @@ def run_attempt_loop_sync(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.TRANSPORT_ERROR, error=exc
+                    AttemptOutcome.TRANSPORT_ERROR, error=exc,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = exc
@@ -523,11 +569,14 @@ def run_attempt_loop_sync(
                             setattr(pe, usage_attr, usage_val)
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.PROVIDER_ERROR, error=pe
+                    AttemptOutcome.PROVIDER_ERROR, error=pe,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = pe
                 break
+            finally:
+                adapter.set_validation_repair(None)
 
     return attempts, released_output, selected_route, final_val_summary, degradation, last_error, last_projection
 
@@ -549,6 +598,7 @@ async def run_attempt_loop_async(
     async_sleep_fn: Callable[[float], Any] = asyncio.sleep,
     jitter_fn: Callable[[int], float] = _jitter_sleep_seconds,
     max_validation_retries: Optional[int] = None,
+    repair_template: Optional[RepairTemplateV1] = None,
 ) -> Tuple[
     List[PhysicalAttemptV1],
     Optional[OutputPayloadV1],
@@ -669,6 +719,9 @@ async def run_attempt_loop_async(
             att_start_utc = time_fn()
             att_start_mono = monotonic_fn()
             adapter = get_adapter(route.provider_id)
+            active_repair_template_id = _prepare_validation_repair_for_attempt(
+                request, att_kind, adaptations, repair_template, adapter
+            )
             kwargs, san_mapping, proj = normalize_request_kwargs(request, route, adaptations, registry)
             last_projection = proj
 
@@ -700,6 +753,7 @@ async def run_attempt_loop_async(
                         registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                         AttemptOutcome.SUCCESS, resp=raw_resp, applied_changes=adaptations.get("removed_params"),
                         validation_summary=val_summary,
+                        repair_template_id=active_repair_template_id,
                     )
                     attempts.append(attempt)
                     selected_route = route
@@ -715,6 +769,7 @@ async def run_attempt_loop_async(
                         registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                         AttemptOutcome.VALIDATION_ERROR, resp=raw_resp, error=val_err,
                         validation_summary=val_summary,
+                        repair_template_id=active_repair_template_id,
                     )
                     attempts.append(attempt)
                     last_error = val_err
@@ -756,6 +811,7 @@ async def run_attempt_loop_async(
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
                     outcome, resp=raw_resp, error=exc, validation_summary=val_summary,
+                    repair_template_id=active_repair_template_id,
                 )
                 exc.last_attempt_id = attempt.attempt_id
                 attempts.append(attempt)
@@ -767,7 +823,8 @@ async def run_attempt_loop_async(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.COMPATIBILITY_ERROR, error=exc
+                    AttemptOutcome.COMPATIBILITY_ERROR, error=exc,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = exc
@@ -803,7 +860,8 @@ async def run_attempt_loop_async(
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.TRANSPORT_ERROR, error=exc
+                    AttemptOutcome.TRANSPORT_ERROR, error=exc,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = exc
@@ -850,10 +908,13 @@ async def run_attempt_loop_async(
                             setattr(pe, usage_attr, usage_val)
                 attempt = record_attempt(
                     registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
-                    AttemptOutcome.PROVIDER_ERROR, error=pe
+                    AttemptOutcome.PROVIDER_ERROR, error=pe,
+                    repair_template_id=active_repair_template_id,
                 )
                 attempts.append(attempt)
                 last_error = pe
                 break
+            finally:
+                adapter.set_validation_repair(None)
 
     return attempts, released_output, selected_route, final_val_summary, degradation, last_error, last_projection

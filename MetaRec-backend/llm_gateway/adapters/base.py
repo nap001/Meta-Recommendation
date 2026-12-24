@@ -332,3 +332,14 @@ class BaseLLMAdapter(ABC):
     ):
         """Execute asynchronous streaming request yielding string delta tokens."""
         raise NotImplementedError(f"Async streaming not implemented for adapter {type(self).__name__}")
+
+    def set_validation_repair(self, messages: Optional[List[Dict[str, str]]]) -> None:
+        """Optional hook to attach or clear versioned validation-repair messages for the next attempt.
+
+        Adapters that consume ``normalized_kwargs["messages"]`` directly ignore this hook
+        (the engine projects repair messages into ``normalized_kwargs``). Adapters that own
+        a caller-prepared wire request (such as ``LegacyClientAdapter``) override this hook
+        to append repair messages only for the active ``VALIDATION_RETRY`` attempt and reset
+        cleanly to the original prompt afterwards.
+        """
+        return None

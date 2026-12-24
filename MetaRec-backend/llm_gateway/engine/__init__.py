@@ -13,6 +13,12 @@ from llm_gateway.engine.factories import (
     invoke_llm_stream,
     invoke_llm_stream_async,
 )
+from llm_gateway.engine.repair import (
+    RepairTemplateRegistry,
+    RepairTemplateV1,
+    render_repair_messages,
+    sanitize_validation_errors,
+)
 from llm_gateway.engine.resilience import (
     FakeClock,
     RouteCircuitBreaker,
@@ -33,6 +39,10 @@ __all__ = [
     "invoke_llm_stream",
     "invoke_llm_stream_async",
     "FakeClock",
+    "RepairTemplateRegistry",
+    "RepairTemplateV1",
+    "render_repair_messages",
+    "sanitize_validation_errors",
     "RouteCircuitBreaker",
     "_jitter_sleep_seconds",
     "_BACKOFF_BASE_MS",

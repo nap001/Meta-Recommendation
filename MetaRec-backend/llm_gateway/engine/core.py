@@ -6,7 +6,7 @@ import asyncio
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from llm_gateway.adapters.anthropic import AnthropicAdapter
 from llm_gateway.adapters.base import BaseLLMAdapter, RawAdapterResponse
@@ -16,6 +16,7 @@ from llm_gateway.adapters.openai_compat import OpenAICompatibleAdapter
 from llm_gateway.constants import (
     AdapterKind,
     DEFAULT_MAX_ATTEMPTS_PER_ROUTE,
+    GatewayErrorCode,
     MAX_BUDGET_VALIDATION_RETRIES,
     ProviderId,
 )
@@ -47,6 +48,7 @@ from llm_gateway.engine.projection import (
     normalize_request_kwargs,
     project_prompt_embedded_tools,
 )
+from llm_gateway.engine.repair import RepairTemplateRegistry, RepairTemplateV1
 from llm_gateway.engine.resilience import (
     FakeClock,
     RouteCircuitBreaker,
@@ -109,6 +111,7 @@ class GatewayEngine:
         self._jitter_fn: Callable[[int], float] = jitter_fn or _jitter_sleep_seconds
 
         self.circuit_breaker = RouteCircuitBreaker(monotonic_fn=self._monotonic_fn)
+        self.repair_templates = RepairTemplateRegistry()
         # Optional per-engine override of the module-level per-route attempt cap.
         self.max_attempts_per_route: Optional[int] = None
         self._adapters: Dict[str, BaseLLMAdapter] = {
@@ -125,6 +128,14 @@ class GatewayEngine:
     def set_validator_hook(self, hook: Optional[Callable[..., Any]]) -> None:
         """Register or clear an external validator hook."""
         self.validator_hook = hook
+
+    def register_repair_template(self, template: RepairTemplateV1) -> None:
+        """Register an opt-in versioned validation-repair template on this engine."""
+        self.repair_templates.register(template)
+
+    def get_repair_template(self, template_id: str) -> Optional[RepairTemplateV1]:
+        """Look up a registered versioned validation-repair template by ``template_id@version``."""
+        return self.repair_templates.get(template_id)
 
     def register_adapter(self, provider_id: str, adapter: BaseLLMAdapter) -> None:
         self._adapters[provider_id] = adapter
@@ -276,6 +287,7 @@ class GatewayEngine:
         start_time_monotonic: float,
         validator_hook: Optional[Callable[..., Any]] = None,
         max_validation_retries: Optional[int] = None,
+        repair_template: Optional[RepairTemplateV1] = None,
     ) -> Tuple[
         List[PhysicalAttemptV1],
         Optional[OutputPayloadV1],
@@ -292,6 +304,7 @@ class GatewayEngine:
                 monotonic_fn=self._monotonic_fn, time_fn=self._time_fn,
                 sleep_fn=self._sleep_fn, jitter_fn=self._jitter_fn,
                 max_validation_retries=max_validation_retries,
+                repair_template=repair_template,
             )
         )
         if last_proj is not None:
@@ -307,6 +320,7 @@ class GatewayEngine:
         start_time_monotonic: float,
         validator_hook: Optional[Callable[..., Any]] = None,
         max_validation_retries: Optional[int] = None,
+        repair_template: Optional[RepairTemplateV1] = None,
     ) -> Tuple[
         List[PhysicalAttemptV1],
         Optional[OutputPayloadV1],
@@ -323,6 +337,7 @@ class GatewayEngine:
                 monotonic_fn=self._monotonic_fn, time_fn=self._time_fn,
                 async_sleep_fn=self._async_sleep_fn, jitter_fn=self._jitter_fn,
                 max_validation_retries=max_validation_retries,
+                repair_template=repair_template,
             )
         )
         if last_proj is not None:
@@ -347,6 +362,35 @@ class GatewayEngine:
             )
         return max_validation_retries
 
+    def _resolve_repair_template(
+        self,
+        request: LLMRequestV1,
+        repair_template: Optional[Union[RepairTemplateV1, str]],
+    ) -> Tuple[Optional[RepairTemplateV1], Optional[RequestValidationError]]:
+        if repair_template is None:
+            return None, None
+        if isinstance(repair_template, RepairTemplateV1):
+            resolved = repair_template
+        elif isinstance(repair_template, str):
+            resolved = self.repair_templates.get(repair_template)
+            if resolved is None:
+                return None, RequestValidationError(
+                    GatewayErrorCode.INVALID_REQUEST.value,
+                    f"Unknown repair template: '{repair_template}'",
+                )
+        else:
+            return None, RequestValidationError(
+                GatewayErrorCode.INVALID_REQUEST.value,
+                f"repair_template must be a RepairTemplateV1, template ID string, or None (got {type(repair_template).__name__})",
+            )
+
+        if resolved.policy_tag is not None and resolved.policy_tag != request.policy_tag:
+            return None, RequestValidationError(
+                GatewayErrorCode.INVALID_REQUEST.value,
+                f"Repair template '{resolved.full_id}' is scoped to policy_tag '{resolved.policy_tag}', not '{request.policy_tag}'",
+            )
+        return resolved, None
+
     def _preflight_request(
         self,
         request: LLMRequestV1,
@@ -364,6 +408,7 @@ class GatewayEngine:
         validator_hook: Optional[Callable[..., Any]] = None,
         *,
         max_validation_retries: Optional[int] = None,
+        repair_template: Optional[Union[RepairTemplateV1, str]] = None,
     ) -> LLMResultV1:
         """Synchronous execution of LLMRequestV1 across provider route ladder."""
         start_time_monotonic = self._monotonic_fn()
@@ -371,7 +416,8 @@ class GatewayEngine:
         deadline_ms = request.budget.deadline_ms
         resolved_val_retries = self._resolve_max_validation_retries(request, max_validation_retries)
 
-        preflight_err = self._preflight_request(request, validator_hook=validator_hook)
+        resolved_template, template_err = self._resolve_repair_template(request, repair_template)
+        preflight_err = template_err or self._preflight_request(request, validator_hook=validator_hook)
         if preflight_err is not None:
             return self._build_result(
                 request,
@@ -394,6 +440,7 @@ class GatewayEngine:
                 request, route_ladder, initial_route, initial_leg, start_time_monotonic,
                 validator_hook=validator_hook,
                 max_validation_retries=resolved_val_retries,
+                repair_template=resolved_template,
             )
         )
 
@@ -408,6 +455,7 @@ class GatewayEngine:
         validator_hook: Optional[Callable[..., Any]] = None,
         *,
         max_validation_retries: Optional[int] = None,
+        repair_template: Optional[Union[RepairTemplateV1, str]] = None,
     ) -> LLMResultV1:
         """Asynchronous execution of LLMRequestV1 across provider route ladder."""
         start_time_monotonic = self._monotonic_fn()
@@ -415,7 +463,8 @@ class GatewayEngine:
         deadline_ms = request.budget.deadline_ms
         resolved_val_retries = self._resolve_max_validation_retries(request, max_validation_retries)
 
-        preflight_err = self._preflight_request(request, validator_hook=validator_hook)
+        resolved_template, template_err = self._resolve_repair_template(request, repair_template)
+        preflight_err = template_err or self._preflight_request(request, validator_hook=validator_hook)
         if preflight_err is not None:
             return self._build_result(
                 request,
@@ -438,6 +487,7 @@ class GatewayEngine:
                 request, route_ladder, initial_route, initial_leg, start_time_monotonic,
                 validator_hook=validator_hook,
                 max_validation_retries=resolved_val_retries,
+                repair_template=resolved_template,
             )
         )
 
@@ -453,6 +503,7 @@ class GatewayEngine:
         executor: Optional[ThreadPoolExecutor] = None,
         *,
         max_validation_retries: Optional[int] = None,
+        repair_template: Optional[Union[RepairTemplateV1, str]] = None,
     ) -> LLMResultV1:
         """Run synchronous invoke_llm safely in a thread-pool executor."""
         loop = asyncio.get_running_loop()
@@ -462,6 +513,7 @@ class GatewayEngine:
             request,
             validator_hook=validator_hook,
             max_validation_retries=max_validation_retries,
+            repair_template=repair_template,
         )
         return await loop.run_in_executor(executor, call_fn)
 

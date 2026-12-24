@@ -52,6 +52,8 @@ from llm_gateway.constants import (
 from llm_gateway.engine import (
     FakeClock,
     GatewayEngine,
+    RepairTemplateRegistry,
+    RepairTemplateV1,
     create_engine,
     create_engine_for_registry,
     get_gateway_engine,
@@ -60,6 +62,7 @@ from llm_gateway.engine import (
     invoke_llm_in_executor,
     invoke_llm_stream,
     invoke_llm_stream_async,
+    sanitize_validation_errors,
 )
 from llm_gateway.errors import (
     BudgetExhaustedError,
@@ -152,6 +155,9 @@ __all__ = [
     "invoke_llm_stream_async",
     "GatewayEngine",
     "FakeClock",
+    "RepairTemplateV1",
+    "RepairTemplateRegistry",
+    "sanitize_validation_errors",
     "get_gateway_engine",
     "create_engine",
     "create_engine_for_registry",

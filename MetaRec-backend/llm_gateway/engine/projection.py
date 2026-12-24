@@ -186,11 +186,15 @@ def normalize_request_kwargs(
         messages_wire.append(m_dict)
 
     if adaptations.get("validation_repair"):
-        errors = "; ".join(adaptations.get("validation_errors", []))
-        messages_wire.append({
-            "role": "user",
-            "content": f"The previous response failed contract validation: {errors}. Please return a repaired output strictly conforming to the required schema and constraints."
-        })
+        repair_messages = adaptations.get("repair_messages")
+        if repair_messages:
+            messages_wire.extend(dict(m) for m in repair_messages)
+        elif not adaptations.get("skip_generic_repair_prompt"):
+            errors = "; ".join(adaptations.get("validation_errors", []))
+            messages_wire.append({
+                "role": "user",
+                "content": f"The previous response failed contract validation: {errors}. Please return a repaired output strictly conforming to the required schema and constraints."
+            })
 
     # Build projection and wire tools (Two tool shapes supported)
     projection, sanitized_mapping = build_tool_projection(request, route)
