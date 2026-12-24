@@ -313,9 +313,12 @@ async def test_unexpected_hook_exception_is_bounded_and_fails_closed(enrollment,
 
     monkeypatch.setattr(validation, "create_wp5_external_validation_hook", factory)
     assert await enrollment.run([sdk_reply(VALID), sdk_reply(VALID)], max_text_retries=1) == fallback()
-    _, _, result = assert_gateway(enrollment, count=2, status=ResultStatus.FAILED, tokens=14)
-    assert result.attempts[1].attempt_kind == AttemptKind.VALIDATION_RETRY
-    assert enrollment.calls[0] == enrollment.calls[1]
+    _, _, result = assert_gateway(enrollment, count=1, status=ResultStatus.FAILED, tokens=7)
+    assert result.error is not None
+    assert result.error.code == "validator_error"
+    assert result.error.error_class == "internal"
+    assert result.error.retryable is False
+    assert "unexpected validation exception" not in result.error.message
 
 
 @pytest.mark.parametrize("scenario", [

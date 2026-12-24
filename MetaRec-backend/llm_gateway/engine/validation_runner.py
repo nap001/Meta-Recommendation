@@ -25,7 +25,7 @@ from llm_gateway.contracts import (
     ValidationGateStatus,
     ValidationSummaryV1,
 )
-from llm_gateway.errors import RequestValidationError
+from llm_gateway.errors import InternalGatewayError, RequestValidationError
 from llm_gateway.validators import (
     get_validator_registry,
     validate_json_schema,
@@ -325,6 +325,17 @@ def execute_registered_validation_hook(
     return hook(request, resp, sanitized_mapping)
 
 
+def _raise_validator_hook_error(exc: Exception, *, source: str) -> None:
+    """Log full traceback server-side and raise a sanitized terminal ``internal:validator_error``."""
+    logger.warning("%s failed unexpectedly: %s", source, exc, exc_info=True)
+    exc_type = type(exc).__name__
+    raise InternalGatewayError(
+        GatewayErrorCode.VALIDATOR_ERROR.value,
+        f"Validator hook failed unexpectedly ({exc_type})",
+        details={"exception_type": exc_type},
+    ) from exc
+
+
 def execute_validation_sync(
     request: LLMRequestV1,
     resp: RawAdapterResponse,
@@ -332,12 +343,19 @@ def execute_validation_sync(
     validator_hook: Optional[Callable[..., Any]] = None,
     engine_validator_hook: Optional[Callable[..., Any]] = None,
 ) -> ValidationGateResultV1:
-    """Execute validation synchronously using external hook if provided, else built-in gates."""
+    """Execute validation synchronously using external hook if provided, else built-in gates.
+
+    Unexpected hook exceptions, invalid return types, or async hooks invoked in sync mode
+    raise a sanitized ``InternalGatewayError(code="validator_error")`` so the engine fails
+    closed without burning retries or leaking secrets. ``BaseException`` subclasses such as
+    ``CancelledError`` and ``KeyboardInterrupt`` propagate untouched.
+    """
     hook = validator_hook or engine_validator_hook
     if hook is not None:
         try:
             res = hook(request, resp, sanitized_mapping)
             if asyncio.iscoroutine(res):
+                res.close()
                 raise RuntimeError(
                     "Async validator hook cannot be invoked synchronously in invoke_llm; use invoke_llm_async instead"
                 )
@@ -345,24 +363,18 @@ def execute_validation_sync(
                 return res
             if isinstance(res, dict):
                 return ValidationGateResultV1(**res)
-            raise TypeError(f"External validator hook must return ValidationGateResultV1, got {type(res)}")
+            raise TypeError(f"External validator hook must return ValidationGateResultV1, got {type(res).__name__}")
+        except InternalGatewayError:
+            raise
         except Exception as exc:
-            logger.warning("External validator hook error: %s", exc)
-            val_summary = ValidationSummaryV1(
-                validator_id=request.response_contract.semantic_validator_id,
-                errors=[f"External validator error: {exc}"],
-            )
-            return ValidationGateResultV1(passed=False, summary=val_summary, payload=None)
+            _raise_validator_hook_error(exc, source="External validator hook")
     elif is_registered_contract(request):
         try:
             return execute_registered_validation_hook(request, resp, sanitized_mapping)
+        except InternalGatewayError:
+            raise
         except Exception as exc:
-            logger.warning("execute_validation_hook error: %s", exc)
-            val_summary = ValidationSummaryV1(
-                validator_id=request.response_contract.semantic_validator_id,
-                errors=[f"Validation hook error: {exc}"],
-            )
-            return ValidationGateResultV1(passed=False, summary=val_summary, payload=None)
+            _raise_validator_hook_error(exc, source="Registered validation hook")
 
     return validate_output_gate(request, resp, sanitized_mapping)
 
@@ -374,7 +386,13 @@ async def execute_validation_async(
     validator_hook: Optional[Callable[..., Any]] = None,
     engine_validator_hook: Optional[Callable[..., Any]] = None,
 ) -> ValidationGateResultV1:
-    """Execute validation asynchronously using external hook if provided, else built-in gates."""
+    """Execute validation asynchronously using external hook if provided, else built-in gates.
+
+    Unexpected hook exceptions or invalid return types raise a sanitized
+    ``InternalGatewayError(code="validator_error")`` so the engine fails closed without
+    burning retries or leaking secrets. ``BaseException`` subclasses such as
+    ``asyncio.CancelledError`` propagate untouched.
+    """
     hook = validator_hook or engine_validator_hook
     if hook is not None:
         try:
@@ -388,23 +406,17 @@ async def execute_validation_async(
                 return res
             if isinstance(res, dict):
                 return ValidationGateResultV1(**res)
-            raise TypeError(f"External validator hook must return ValidationGateResultV1, got {type(res)}")
+            raise TypeError(f"External validator hook must return ValidationGateResultV1, got {type(res).__name__}")
+        except InternalGatewayError:
+            raise
         except Exception as exc:
-            logger.warning("External validator hook error: %s", exc)
-            val_summary = ValidationSummaryV1(
-                validator_id=request.response_contract.semantic_validator_id,
-                errors=[f"External validator error: {exc}"],
-            )
-            return ValidationGateResultV1(passed=False, summary=val_summary, payload=None)
+            _raise_validator_hook_error(exc, source="External validator hook")
     elif is_registered_contract(request):
         try:
             return execute_registered_validation_hook(request, resp, sanitized_mapping)
+        except InternalGatewayError:
+            raise
         except Exception as exc:
-            logger.warning("execute_validation_hook error: %s", exc)
-            val_summary = ValidationSummaryV1(
-                validator_id=request.response_contract.semantic_validator_id,
-                errors=[f"Validation hook error: {exc}"],
-            )
-            return ValidationGateResultV1(passed=False, summary=val_summary, payload=None)
+            _raise_validator_hook_error(exc, source="Registered validation hook")
 
     return validate_output_gate(request, resp, sanitized_mapping)

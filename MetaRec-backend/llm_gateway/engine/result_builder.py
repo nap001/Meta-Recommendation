@@ -27,6 +27,7 @@ from llm_gateway.contracts import (
 from llm_gateway.errors import (
     BudgetExhaustedError,
     ErrorClass,
+    InternalGatewayError,
     LLMErrorV1,
     PolicyViolationError,
     RequestValidationError,
@@ -93,7 +94,10 @@ def build_result(
             errors=[],
         )
         attempt_count = len(attempts)
-        if isinstance(last_error, (BudgetExhaustedError, RequestValidationError, PolicyViolationError)):
+        if isinstance(
+            last_error,
+            (BudgetExhaustedError, RequestValidationError, PolicyViolationError, InternalGatewayError),
+        ):
             pass
         elif attempt_count >= request.budget.max_physical_attempts:
             last_error = BudgetExhaustedError(

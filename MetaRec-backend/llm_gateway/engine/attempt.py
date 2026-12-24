@@ -35,6 +35,7 @@ from llm_gateway.contracts import (
 from llm_gateway.errors import (
     BudgetExhaustedError,
     CompatibilityError,
+    InternalGatewayError,
     LLMErrorV1,
     OutputValidationError,
     PolicyViolationError,
@@ -345,6 +346,7 @@ def run_attempt_loop_sync(
             # Fix #8: log prompt content only when privacy policy allows
             log_privacy_safe(request, "PROMPT", str([m["content"] for m in kwargs.get("messages", [])]))
 
+            raw_resp: Optional[RawAdapterResponse] = None
             try:
                 raw_resp = adapter.execute(request, route, kwargs)
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
@@ -412,6 +414,27 @@ def run_attempt_loop_sync(
                         continue
 
                     break  # Fall back to next route in ladder unless terminal failure
+
+            except InternalGatewayError as exc:
+                lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
+                val_summary = (
+                    ValidationSummaryV1(
+                        validator_id=request.response_contract.semantic_validator_id,
+                        errors=[exc.message],
+                    )
+                    if raw_resp is not None
+                    else None
+                )
+                outcome = AttemptOutcome.VALIDATION_ERROR if raw_resp is not None else AttemptOutcome.PROVIDER_ERROR
+                attempt = record_attempt(
+                    registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
+                    outcome, resp=raw_resp, error=exc, validation_summary=val_summary,
+                )
+                exc.last_attempt_id = attempt.attempt_id
+                attempts.append(attempt)
+                last_error = exc
+                terminal_failure = True
+                break
 
             except CompatibilityError as exc:
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
@@ -651,6 +674,7 @@ async def run_attempt_loop_async(
 
             log_privacy_safe(request, "PROMPT", str([m["content"] for m in kwargs.get("messages", [])]))
 
+            raw_resp: Optional[RawAdapterResponse] = None
             try:
                 raw_resp = await adapter.execute_async(request, route, kwargs)
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
@@ -717,6 +741,27 @@ async def run_attempt_loop_async(
                         continue
 
                     break
+
+            except InternalGatewayError as exc:
+                lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
+                val_summary = (
+                    ValidationSummaryV1(
+                        validator_id=request.response_contract.semantic_validator_id,
+                        errors=[exc.message],
+                    )
+                    if raw_resp is not None
+                    else None
+                )
+                outcome = AttemptOutcome.VALIDATION_ERROR if raw_resp is not None else AttemptOutcome.PROVIDER_ERROR
+                attempt = record_attempt(
+                    registry, request, route, leg, attempt_count, att_kind, att_start_utc, lat_ms,
+                    outcome, resp=raw_resp, error=exc, validation_summary=val_summary,
+                )
+                exc.last_attempt_id = attempt.attempt_id
+                attempts.append(attempt)
+                last_error = exc
+                terminal_failure = True
+                break
 
             except CompatibilityError as exc:
                 lat_ms = (monotonic_fn() - att_start_mono) * MS_PER_SECOND
