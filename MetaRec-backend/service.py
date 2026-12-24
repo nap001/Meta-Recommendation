@@ -3837,6 +3837,8 @@ class MetaRecService:
         user_id: str,
         domain: str = "recommendation",
         guide_missing_preferences: bool = False,
+        route: Optional[Dict[str, Any]] = None,
+        itinerary_mode: bool = False,
     ) -> Dict[str, Any]:
         """Create a confirmation payload without mutating service session context."""
         quick_actions: Optional[List[Dict[str, Any]]] = None
@@ -3847,6 +3849,17 @@ class MetaRecService:
                     user_profile = await self.profile_repository.get_user_profile(user_id)
                 else:
                     user_profile = None
+                policy_context: Optional[Dict[str, Any]] = None
+                try:
+                    from llm_gateway.safety_context import build_confirmation_safety_context
+
+                    policy_context = build_confirmation_safety_context(
+                        route,
+                        domain=domain,
+                        itinerary_mode=itinerary_mode,
+                    )
+                except Exception:
+                    policy_context = None
                 confirmation_payload = await generate_confirmation_payload(
                     self.async_client,
                     query,
@@ -3857,6 +3870,7 @@ class MetaRecService:
                     guide_missing_preferences=guide_missing_preferences,
                     model=self.llm_model,
                     max_text_retries=self.llm_max_format_retries,
+                    policy_context=policy_context,
                 )
                 message = str(confirmation_payload.get("message") or "").strip()
                 payload_quick_actions = confirmation_payload.get("quick_actions")
@@ -3992,6 +4006,7 @@ class MetaRecService:
             preferences: Dict[str, Any],
             domain: str = "recommendation",
             guide_missing_preferences: bool = False,
+            route: Optional[Dict[str, Any]] = None,
         ) -> Dict[str, Any]:
             return await self._create_confirmation_payload(
                 confirmation_query,
@@ -3999,6 +4014,8 @@ class MetaRecService:
                 user_id,
                 domain,
                 guide_missing_preferences,
+                route=route,
+                itinerary_mode=itinerary_mode,
             )
 
         async def create_task_adapter(

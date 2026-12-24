@@ -329,9 +329,13 @@ def build_confirmation_safety_context(
     produced_at = time.time() if now_utc is None else float(now_utc)
     route_dict = active_route if isinstance(active_route, dict) else {}
     raw_mode = route_dict.get("mode")
-    route_domain = str(route_dict.get("domain") or domain or "").strip().lower()
+    candidate_domains = {
+        str(route_dict.get("domain") or "").strip().lower(),
+        str(route_dict.get("execution_domain") or "").strip().lower(),
+        str(domain or "").strip().lower(),
+    }
 
-    if itinerary_mode or raw_mode == "itinerary" or route_domain == "itinerary":
+    if itinerary_mode or raw_mode == "itinerary" or "itinerary" in candidate_domains:
         return {
             "contains_itinerary_state": True,
             "request_mode": "itinerary",

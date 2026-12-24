@@ -1271,7 +1271,12 @@ def build_request_orchestrator_graph(
             # ready-domain path.
             domain_for_confirm = _route_domain(routing)
             preferences = _normalize_domain_preferences(domain_for_confirm, preferences or {}, original_query)
-            confirmation = await adapters.make_confirmation(original_query, preferences or {}, domain_for_confirm)
+            confirmation = await adapters.make_confirmation(
+                original_query,
+                preferences or {},
+                domain_for_confirm,
+                route=routing,
+            )
             if (routing or {}).get("mode") != "multi_domain":
                 _attach_preference_form(confirmation, domain_for_confirm, preferences or {})
             runtime.collect_confirm_state = build_collect_confirm_state_payload(
@@ -1461,7 +1466,12 @@ def build_request_orchestrator_graph(
                 # Round 1 stays light: a natural message plus any quick actions from
                 # make_confirmation. The full request-time form is reserved for the
                 # refine round (reject / confirmation_no), so we do NOT attach it here.
-                confirmation = await adapters.make_confirmation(original_query, preferences, exec_domain)
+                confirmation = await adapters.make_confirmation(
+                    original_query,
+                    preferences,
+                    exec_domain,
+                    route=route,
+                )
 
             runtime.collect_confirm_state = build_collect_confirm_state_payload(
                 query=original_query,
