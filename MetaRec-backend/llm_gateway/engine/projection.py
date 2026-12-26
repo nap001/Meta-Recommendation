@@ -207,19 +207,35 @@ def normalize_request_kwargs(
         "messages": messages_wire,
     }
 
+    provider_cap = registry.get_provider(route.provider_id)
+    forbidden_params = set(provider_cap.parameter_rules.forbidden_parameters) if provider_cap else set()
+    removed_params = set(adaptations.get("removed_params", []))
+
     gen = request.generation
-    if gen.temperature is not None and "temperature" not in adaptations.get("removed_params", []):
+    if gen.temperature is not None and "temperature" not in removed_params and "temperature" not in forbidden_params:
         kwargs["temperature"] = gen.temperature
-    if gen.seed is not None and "seed" not in adaptations.get("removed_params", []):
+    if (
+        gen.seed is not None
+        and "seed" not in removed_params
+        and "seed" not in forbidden_params
+        and (provider_cap is None or provider_cap.features.supports_seed)
+    ):
         kwargs["seed"] = gen.seed
-    if gen.stop:
+    elif gen.seed is not None and provider_cap is not None and (
+        "seed" in forbidden_params or not provider_cap.features.supports_seed
+    ):
+        logger.debug(
+            "Request %s omitted unsupported parameter 'seed' for provider %s per registry capability rules.",
+            request.request_id,
+            route.provider_id,
+        )
+    if gen.stop and "stop" not in removed_params and "stop" not in forbidden_params:
         kwargs["stop"] = gen.stop
 
     # Fix #10: use clamped token value
     effective_max_tokens = clamp_output_tokens(request, route, registry)
 
     # Reasoning model check or max tokens adaptation
-    provider_cap = registry.get_provider(route.provider_id)
     is_reasoning = False
     if provider_cap:
         for m in provider_cap.models:

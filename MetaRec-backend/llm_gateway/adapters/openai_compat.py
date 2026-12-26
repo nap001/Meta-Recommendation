@@ -8,6 +8,7 @@ visibly instead of silently routing to the wrong endpoint.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from typing import Any, Dict, List, Optional
@@ -162,12 +163,35 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
         return client
 
     def _get_async_client(self, is_azure: bool = False, timeout_seconds: float = DEFAULT_READ_TIMEOUT_SECONDS) -> Any:
-        """Return a cached async SDK client, creating one if needed."""
+        """Return a cached async SDK client bound to the current running event loop.
+
+        Scoping the cache by running event loop prevents reusing a stale AsyncOpenAI
+        client whose underlying httpx transport was tied to an already-closed loop
+        (for example across sequential ``asyncio.run()`` invocations).
+        """
         api_key, base_url = self._resolve_config(is_azure)
         key_id = api_key[:8] if api_key else "none"
-        cache_key = (self.provider_id, is_azure, base_url, key_id, round(timeout_seconds, 2))
-        if cache_key in self._async_client_cache:
-            return self._async_client_cache[cache_key]
+        try:
+            running_loop = asyncio.get_running_loop()
+            loop_key: Optional[int] = id(running_loop)
+        except RuntimeError:
+            running_loop = None
+            loop_key = None
+
+        cache_key = (self.provider_id, is_azure, base_url, key_id, round(timeout_seconds, 2), loop_key)
+        cached = self._async_client_cache.get(cache_key)
+        if cached is not None:
+            cached_loop, cached_client = cached
+            if cached_loop is running_loop and (cached_loop is None or not cached_loop.is_closed()):
+                return cached_client
+
+        # Evict any entries tied to closed loops to prevent unbounded cache growth
+        stale_keys = [
+            k for k, (lp, _cl) in list(self._async_client_cache.items())
+            if lp is not None and lp.is_closed()
+        ]
+        for k in stale_keys:
+            self._async_client_cache.pop(k, None)
 
         if is_azure:
             client = AsyncAzureOpenAI(
@@ -185,7 +209,7 @@ class OpenAICompatibleAdapter(BaseLLMAdapter):
                 timeout=timeout_seconds,
             )
 
-        self._async_client_cache[cache_key] = client
+        self._async_client_cache[cache_key] = (running_loop, client)
         return client
 
     def _parse_sdk_response(self, response: Any, model: str) -> RawAdapterResponse:

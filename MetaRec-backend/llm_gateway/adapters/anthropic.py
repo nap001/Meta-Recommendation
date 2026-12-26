@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -51,6 +52,7 @@ class AnthropicAdapter(BaseLLMAdapter):
         self._async_http_client = async_http_client
         self._shared_http_client: Optional[httpx.Client] = None
         self._shared_async_client: Optional[httpx.AsyncClient] = None
+        self._shared_async_loop: Optional[Any] = None
 
     def _get_sync_client(self, timeout_sec: float) -> httpx.Client:
         if self._http_client is not None:
@@ -63,9 +65,18 @@ class AnthropicAdapter(BaseLLMAdapter):
     def _get_async_client(self, timeout_sec: float) -> httpx.AsyncClient:
         if self._async_http_client is not None:
             return self._async_http_client
-        if self._shared_async_client is None or self._shared_async_client.is_closed:
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        loop_changed = (
+            self._shared_async_loop is not running_loop
+            or (self._shared_async_loop is not None and self._shared_async_loop.is_closed())
+        )
+        if self._shared_async_client is None or self._shared_async_client.is_closed or loop_changed:
             limits = httpx.Limits(max_keepalive_connections=20, max_connections=50)
             self._shared_async_client = httpx.AsyncClient(limits=limits, timeout=timeout_sec)
+            self._shared_async_loop = running_loop
         return self._shared_async_client
 
     def _get_base_url(self) -> str:
