@@ -1,13 +1,13 @@
 {
   "metadata": {
-    "generated_at_utc": "2026-12-21T07:38:07Z",
-    "git_commit": "28ee4a1d37ce0b1432bf99c11016836cd690e6a5",
+    "generated_at_utc": "2026-12-26T16:40:10Z",
+    "git_commit": "091a27e777743e60315fd61ee8eae6c6cc5ce726",
     "pricing_snapshot_id": "default-pricing-v1",
     "mode": "live",
     "latency_runs": 5,
     "per_request_budget_usd": 0.01,
     "total_budget_usd": 0.05,
-    "actual_total_spend_usd": 0.000982,
+    "actual_total_spend_usd": 0.001765,
     "budget_invariant_passed": true,
     "live_providers_passed": 2
   },
@@ -36,30 +36,49 @@
         "sync_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 1454.0,
-          "tokens": 132,
-          "cost_usd": 6.3e-05,
+          "latency_ms": 1094.0,
+          "tokens": 114,
+          "cost_usd": 5.1e-05,
           "error": null
         },
         "async_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 906.0,
-          "tokens": 132,
-          "cost_usd": 6.3e-05,
+          "latency_ms": 812.0,
+          "tokens": 133,
+          "cost_usd": 6.4e-05,
           "error": null
         },
         "streaming": {
           "status": "passed",
           "chunks": 5,
-          "latency_ms": 367.08,
+          "latency_ms": 829.93,
+          "error": null
+        },
+        "async_streaming": {
+          "status": "passed",
+          "chunks": 5,
+          "latency_ms": 866.46,
           "error": null
         },
         "json_object": {
           "status": "passed",
-          "latency_ms": 250.0,
-          "tokens": 177,
-          "cost_usd": 8.3e-05,
+          "latency_ms": 406.0,
+          "tokens": 168,
+          "cost_usd": 7.7e-05,
+          "error": null
+        },
+        "confirmation_contract": {
+          "status": "passed",
+          "attempts": 1,
+          "validation_gates": {
+            "json_parse": "passed",
+            "json_schema": "passed",
+            "semantic": "passed"
+          },
+          "latency_ms": 922.0,
+          "tokens": 536,
+          "cost_usd": 0.000311,
           "error": null
         },
         "tools": {
@@ -67,39 +86,63 @@
           "restored_tool_names": [
             "weather.get_forecast"
           ],
-          "latency_ms": 594.0,
-          "tokens": 236,
-          "cost_usd": 0.000112,
+          "projected_source_tools": [
+            "weather.get_forecast"
+          ],
+          "excluded_tool_stripped": true,
+          "latency_ms": 609.0,
+          "tokens": 271,
+          "cost_usd": 0.000137,
+          "error": null
+        },
+        "seed_parameter": {
+          "status": "passed",
+          "registry_supports_seed": true,
+          "expected_behavior": "sent_on_wire",
+          "latency_ms": 219.0,
+          "tokens": 124,
+          "cost_usd": 5.8e-05,
           "error": null
         },
         "cheap_first_routing": {
           "status": "passed",
           "selected_model": "openai/gpt-oss-20b",
           "selected_leg": "cheap",
-          "latency_ms": 531.0,
-          "tokens": 165,
-          "cost_usd": 4.3e-05,
+          "latency_ms": 515.0,
+          "tokens": 202,
+          "cost_usd": 5.6e-05,
           "error": null
         }
       },
       "latency_baseline": {
-        "count": 5.0,
-        "mean_ms": 418.8,
-        "min_ms": 235.0,
-        "p50_ms": 453.0,
-        "p95_ms": 484.0,
-        "max_ms": 484.0
+        "attempted": 5,
+        "succeeded": 3,
+        "failed": 2,
+        "count": 3.0,
+        "mean_ms": 318.0,
+        "min_ms": 219.0,
+        "p50_ms": 219.0,
+        "p95_ms": 486.3,
+        "max_ms": 516.0,
+        "errors": [
+          "run_3:rate_limited",
+          "run_5:rate_limited"
+        ]
       },
       "latency_cheap": {
+        "attempted": 5,
+        "succeeded": 5,
+        "failed": 0,
         "count": 5.0,
-        "mean_ms": 528.0,
-        "min_ms": 437.0,
-        "p50_ms": 547.0,
-        "p95_ms": 574.8,
-        "max_ms": 578.0
+        "mean_ms": 428.2,
+        "min_ms": 203.0,
+        "p50_ms": 468.0,
+        "p95_ms": 553.6,
+        "max_ms": 563.0,
+        "errors": []
       },
-      "total_tokens": 2043,
-      "total_cost_usd": 0.000788,
+      "total_tokens": 2480,
+      "total_cost_usd": 0.001048,
       "overall_status": "passed"
     },
     {
@@ -126,7 +169,7 @@
         "sync_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 3969.0,
+          "latency_ms": 922.0,
           "tokens": 17,
           "cost_usd": 1.8e-05,
           "error": null
@@ -134,7 +177,7 @@
         "async_text": {
           "status": "passed",
           "usage_reported": true,
-          "latency_ms": 1234.0,
+          "latency_ms": 1047.0,
           "tokens": 19,
           "cost_usd": 2.1e-05,
           "error": null
@@ -142,14 +185,33 @@
         "streaming": {
           "status": "passed",
           "chunks": 2,
-          "latency_ms": 555.44,
+          "latency_ms": 1634.3,
+          "error": null
+        },
+        "async_streaming": {
+          "status": "passed",
+          "chunks": 2,
+          "latency_ms": 1170.4,
           "error": null
         },
         "json_object": {
           "status": "passed",
-          "latency_ms": 859.0,
+          "latency_ms": 1203.0,
           "tokens": 29,
           "cost_usd": 3.3e-05,
+          "error": null
+        },
+        "confirmation_contract": {
+          "status": "passed",
+          "attempts": 1,
+          "validation_gates": {
+            "json_parse": "passed",
+            "json_schema": "passed",
+            "semantic": "passed"
+          },
+          "latency_ms": 1000.0,
+          "tokens": 256,
+          "cost_usd": 0.000438,
           "error": null
         },
         "tools": {
@@ -157,39 +219,62 @@
           "restored_tool_names": [
             "weather.get_forecast"
           ],
-          "latency_ms": 813.0,
+          "projected_source_tools": [
+            "weather.get_forecast"
+          ],
+          "excluded_tool_stripped": true,
+          "latency_ms": 3141.0,
           "tokens": 89,
           "cost_usd": 6.6e-05,
+          "error": null
+        },
+        "seed_parameter": {
+          "status": "passed",
+          "registry_supports_seed": false,
+          "expected_behavior": "omitted_per_registry_rule",
+          "latency_ms": 1750.0,
+          "tokens": 12,
+          "cost_usd": 1e-05,
           "error": null
         },
         "cheap_first_routing": {
           "status": "passed",
           "selected_model": "gemini-3.1-flash-lite",
           "selected_leg": "cheap",
-          "latency_ms": 1234.0,
+          "latency_ms": 4672.0,
           "tokens": 25,
           "cost_usd": 1.5e-05,
           "error": null
         }
       },
       "latency_baseline": {
+        "attempted": 5,
+        "succeeded": 5,
+        "failed": 0,
         "count": 5.0,
-        "mean_ms": 2065.6,
-        "min_ms": 719.0,
-        "p50_ms": 1000.0,
-        "p95_ms": 4015.8,
-        "max_ms": 4094.0
+        "mean_ms": 1328.2,
+        "min_ms": 672.0,
+        "p50_ms": 1094.0,
+        "p95_ms": 2347.0,
+        "max_ms": 2625.0,
+        "errors": []
       },
       "latency_cheap": {
+        "attempted": 5,
+        "succeeded": 4,
+        "failed": 1,
         "count": 4.0,
-        "mean_ms": 3125.0,
-        "min_ms": 500.0,
-        "p50_ms": 2054.5,
-        "p95_ms": 7169.05,
-        "max_ms": 7891.0
+        "mean_ms": 9538.75,
+        "min_ms": 5296.0,
+        "p50_ms": 8460.5,
+        "p95_ms": 15119.9,
+        "max_ms": 15938.0,
+        "errors": [
+          "run_3:timeout"
+        ]
       },
-      "total_tokens": 269,
-      "total_cost_usd": 0.000194,
+      "total_tokens": 537,
+      "total_cost_usd": 0.000642,
       "overall_status": "passed"
     },
     {
@@ -216,7 +301,7 @@
         "sync_text": {
           "status": "failed",
           "usage_reported": false,
-          "latency_ms": 1969.0,
+          "latency_ms": 1110.0,
           "tokens": 0,
           "cost_usd": 0.0,
           "error": "attempt_budget_exhausted"
@@ -224,7 +309,7 @@
         "async_text": {
           "status": "failed",
           "usage_reported": false,
-          "latency_ms": 1641.0,
+          "latency_ms": 906.0,
           "tokens": 0,
           "cost_usd": 0.0,
           "error": "attempt_budget_exhausted"
@@ -232,20 +317,52 @@
         "streaming": {
           "status": "failed",
           "chunks": 0,
-          "latency_ms": 423.17,
+          "latency_ms": 268.19,
+          "error": "[provider:provider_4xx] Provider quota or credit balance exhausted: Error code: 429 - {'error': {'message': 'You have no"
+        },
+        "async_streaming": {
+          "status": "failed",
+          "chunks": 0,
+          "latency_ms": 827.78,
           "error": "[provider:provider_4xx] Provider quota or credit balance exhausted: Error code: 429 - {'error': {'message': 'You have no"
         },
         "json_object": {
           "status": "failed",
-          "latency_ms": 640.0,
+          "latency_ms": 265.0,
           "tokens": 0,
           "cost_usd": 0.0,
           "error": "attempt_budget_exhausted"
         },
+        "confirmation_contract": {
+          "status": "failed",
+          "attempts": 1,
+          "validation_gates": {
+            "json_parse": "not_applicable",
+            "json_schema": "not_applicable",
+            "semantic": "not_applicable"
+          },
+          "latency_ms": 391.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "provider_4xx"
+        },
         "tools": {
           "status": "failed",
           "restored_tool_names": [],
-          "latency_ms": 266.0,
+          "projected_source_tools": [
+            "weather.get_forecast"
+          ],
+          "excluded_tool_stripped": true,
+          "latency_ms": 250.0,
+          "tokens": 0,
+          "cost_usd": 0.0,
+          "error": "attempt_budget_exhausted"
+        },
+        "seed_parameter": {
+          "status": "failed",
+          "registry_supports_seed": true,
+          "expected_behavior": "sent_on_wire",
+          "latency_ms": 328.0,
           "tokens": 0,
           "cost_usd": 0.0,
           "error": "attempt_budget_exhausted"
@@ -254,27 +371,47 @@
           "status": "failed",
           "selected_model": "gpt-6.1-terra",
           "selected_leg": "",
-          "latency_ms": 594.0,
+          "latency_ms": 391.0,
           "tokens": 0,
           "cost_usd": 0.0,
           "error": "attempt_budget_exhausted"
         }
       },
       "latency_baseline": {
+        "attempted": 5,
+        "succeeded": 0,
+        "failed": 5,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": [
+          "run_1:provider_4xx",
+          "run_2:provider_4xx",
+          "run_3:provider_4xx",
+          "run_4:provider_4xx",
+          "run_5:provider_4xx"
+        ]
       },
       "latency_cheap": {
+        "attempted": 5,
+        "succeeded": 0,
+        "failed": 5,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": [
+          "run_1:provider_4xx",
+          "run_2:provider_4xx",
+          "run_3:provider_4xx",
+          "run_4:provider_4xx",
+          "run_5:provider_4xx"
+        ]
       },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
@@ -313,11 +450,23 @@
           "status": "skipped",
           "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
         },
+        "async_streaming": {
+          "status": "skipped",
+          "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
+        },
         "json_object": {
           "status": "skipped",
           "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
         },
+        "confirmation_contract": {
+          "status": "skipped",
+          "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
+        },
         "tools": {
+          "status": "skipped",
+          "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
+        },
+        "seed_parameter": {
           "status": "skipped",
           "reason": "Missing AZURE_OPENAI_ENDPOINT + API_KEY"
         },
@@ -327,20 +476,28 @@
         }
       },
       "latency_baseline": {
+        "attempted": 0,
+        "succeeded": 0,
+        "failed": 0,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": []
       },
       "latency_cheap": {
+        "attempted": 0,
+        "succeeded": 0,
+        "failed": 0,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": []
       },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
@@ -379,11 +536,23 @@
           "status": "skipped",
           "reason": "Missing ANTHROPIC_API_KEY"
         },
+        "async_streaming": {
+          "status": "skipped",
+          "reason": "Missing ANTHROPIC_API_KEY"
+        },
         "json_object": {
           "status": "skipped",
           "reason": "Missing ANTHROPIC_API_KEY"
         },
+        "confirmation_contract": {
+          "status": "skipped",
+          "reason": "Missing ANTHROPIC_API_KEY"
+        },
         "tools": {
+          "status": "skipped",
+          "reason": "Missing ANTHROPIC_API_KEY"
+        },
+        "seed_parameter": {
           "status": "skipped",
           "reason": "Missing ANTHROPIC_API_KEY"
         },
@@ -393,24 +562,60 @@
         }
       },
       "latency_baseline": {
+        "attempted": 0,
+        "succeeded": 0,
+        "failed": 0,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": []
       },
       "latency_cheap": {
+        "attempted": 0,
+        "succeeded": 0,
+        "failed": 0,
         "count": 0,
         "mean_ms": 0.0,
         "min_ms": 0.0,
         "p50_ms": 0.0,
         "p95_ms": 0.0,
-        "max_ms": 0.0
+        "max_ms": 0.0,
+        "errors": []
       },
       "total_tokens": 0,
       "total_cost_usd": 0.0,
       "overall_status": "skipped"
     }
-  ]
+  ],
+  "cross_provider_failover": {
+    "status": "passed",
+    "primary_provider": "groq",
+    "backup_provider": "gemini",
+    "backup_model": "gemini-3.5-flash-lite",
+    "result_status": "degraded",
+    "selected_provider": "gemini",
+    "selected_leg": "fallback",
+    "degradation_reason": "fallback_route_used",
+    "attempts": 2,
+    "ledger_events": 2,
+    "exactly_once_reconciled": true,
+    "latency_ms": 844.0,
+    "total_tokens": 13,
+    "cost_usd": 1.3e-05,
+    "error": null
+  },
+  "direct_httpx_transport": {
+    "status": "passed",
+    "adapter_class": "OpenAIBaseAdapter (direct httpx, no OpenAI SDK)",
+    "target_provider": "groq",
+    "model_id": "openai/gpt-oss-120b",
+    "usage_reported": true,
+    "latency_ms": 765.0,
+    "total_tokens": 130,
+    "cost_usd": 6.2e-05,
+    "error": null
+  }
 }

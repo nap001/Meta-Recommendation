@@ -1,18 +1,20 @@
 """Unified Multi-Provider CLI Probe & Frozen Capability/Latency Matrix Runner for WP5 LLM Gateway.
 
-Tests live or dry-run connectivity and full capability matrices against Groq, OpenAI,
-Azure OpenAI, and Anthropic under strict per-request and cumulative spending caps.
+Single unified provider probe entry point testing live or dry-run connectivity, full
+9-check capability matrices, cross-provider failover, direct-HTTPX transport, and
+latency distributions against Groq, Gemini, OpenAI, Azure OpenAI, and Anthropic under
+strict per-request and cumulative spending caps.
 
 Usage:
-    # Single connectivity probe (legacy/quick mode)
-    python scripts/probe_providers.py [--provider {all,openai,azure_openai,groq,anthropic}]
+    # Single connectivity probe (quick mode)
+    python scripts/probe_providers.py [--provider {all,groq,gemini,openai,azure_openai,anthropic}]
                                       [--dry-run] [--async]
-                                      [--budget-usd 0.01] [--max-tokens 30] [--deadline-ms 10000]
+                                      [--budget-usd 0.01] [--max-tokens 256] [--deadline-ms 15000]
 
     # Full S2 capability + latency matrix with frozen JSON & Markdown reports
     python scripts/probe_providers.py --capability-matrix
-                                      [--provider {all,openai,azure_openai,groq,anthropic}]
-                                      [--latency-runs 5]
+                                      [--provider {all,groq,gemini,openai,azure_openai,anthropic}]
+                                      [--latency-runs 10]
                                       [--total-budget-usd 0.05]
                                       [--output-json reports/wp5_live_capability_latency_report.json]
                                       [--output-md reports/wp5_live_capability_latency_report.md]
@@ -43,6 +45,7 @@ from dotenv import find_dotenv, load_dotenv
 load_dotenv(os.path.join(BACKEND_ROOT, ".env"))
 load_dotenv(find_dotenv())
 
+from llm_usage import UsageLedger, push_ledger, reset_ledger
 from llm_gateway import (
     BudgetConfigV1,
     GenerationConfigV1,
@@ -60,21 +63,40 @@ from llm_gateway import (
     RoutingPolicyV1,
     ScopedToolCatalogV1,
     ToolSpecV1,
+    ValidationGateStatus,
     create_engine,
+    get_gateway_engine,
     get_provider_registry,
     invoke_llm,
     invoke_llm_async,
     invoke_llm_stream,
+    invoke_llm_stream_async,
 )
 from llm_gateway.adapters.fake import FakeLLMAdapter, ScriptedResponse
+from llm_gateway.adapters.openai_base import OpenAIBaseAdapter
 from llm_gateway.constants import (
+    DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_GROQ_BASE_URL,
+    DEFAULT_OPENAI_BASE_URL,
     DEFAULT_PRICING_SNAPSHOT_ID,
     GatewayErrorCode,
+    POLICY_TAG_CONFIRMATION_PAYLOAD,
     POLICY_TAG_CONVERSATION_SUMMARY,
     PRODUCER_ID_SUMMARY_SAFETY,
     ProviderId,
 )
-from llm_gateway.safety_context import build_summary_safety_context
+from llm_gateway.safety_context import (
+    build_confirmation_safety_context,
+    build_summary_safety_context,
+)
+from llm_gateway.validation import (
+    CONFIRMATION_PAYLOAD_SCHEMA_ID,
+    ConfirmationNormalizationContext,
+    create_wp5_external_validation_hook,
+    register_wp5_semantic_validators,
+    resolve_response_schema,
+)
+from llm_gateway.validators import ValidatorRegistry
 
 
 SUPPORTED_PROVIDERS: List[str] = [
@@ -127,16 +149,40 @@ def _percentile(values: List[float], p: float) -> float:
     return s[int(f)] * (c - k) + s[int(c)] * (k - f)
 
 
-def _latency_stats(samples_ms: List[float]) -> Dict[str, float]:
+def _latency_stats(
+    samples_ms: List[float],
+    *,
+    attempted: Optional[int] = None,
+    errors: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    succeeded = len(samples_ms)
+    total_attempted = succeeded if attempted is None else int(attempted)
+    failed = max(0, total_attempted - succeeded)
+    err_list = list(errors or [])
     if not samples_ms:
-        return {"count": 0, "mean_ms": 0.0, "min_ms": 0.0, "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0}
+        return {
+            "attempted": total_attempted,
+            "succeeded": 0,
+            "failed": failed,
+            "count": 0,
+            "mean_ms": 0.0,
+            "min_ms": 0.0,
+            "p50_ms": 0.0,
+            "p95_ms": 0.0,
+            "max_ms": 0.0,
+            "errors": err_list,
+        }
     return {
-        "count": float(len(samples_ms)),
-        "mean_ms": round(sum(samples_ms) / len(samples_ms), 2),
+        "attempted": total_attempted,
+        "succeeded": succeeded,
+        "failed": failed,
+        "count": float(succeeded),
+        "mean_ms": round(sum(samples_ms) / succeeded, 2),
         "min_ms": round(min(samples_ms), 2),
         "p50_ms": round(_percentile(samples_ms, 50), 2),
         "p95_ms": round(_percentile(samples_ms, 95), 2),
         "max_ms": round(max(samples_ms), 2),
+        "errors": err_list,
     }
 
 
@@ -185,47 +231,57 @@ def build_probe_request(
     budget_usd: float = 0.01,
     max_output_tokens: int = 256,
     deadline_ms: int = 15000,
+    max_physical_attempts: int = 1,
+    seed: Optional[int] = None,
+    policy_tag: str = POLICY_TAG_CONVERSATION_SUMMARY,
+    policy_context: Optional[PolicyContextV1] = None,
     response_contract: Optional[ResponseContractV1] = None,
     tools: Optional[ScopedToolCatalogV1] = None,
     tool_choice: Optional[str] = None,
     cheap_model_id: Optional[str] = None,
+    fallback_routes: Optional[List[RouteV1]] = None,
+    allowed_provider_ids: Optional[List[str]] = None,
 ) -> LLMRequestV1:
     """Build a strictly budgeted probe request."""
+    fb_routes = list(fallback_routes or [])
+    allowed_ids = list(allowed_provider_ids) if allowed_provider_ids is not None else [provider_id]
     if cheap_model_id:
         routing = RoutingPolicyV1(
             mode=RoutingMode.CHEAP_FIRST,
             cheap_route=RouteV1(provider_id=provider_id, model_id=cheap_model_id, policy_leg=PolicyLeg.CHEAP),
             baseline_route=RouteV1(provider_id=provider_id, model_id=model_id, policy_leg=PolicyLeg.BASELINE),
-            fallback_routes=[],
-            allowed_provider_ids=[provider_id],
+            fallback_routes=fb_routes,
+            allowed_provider_ids=allowed_ids,
         )
     else:
         routing = RoutingPolicyV1(
             mode=RoutingMode.BASELINE,
             baseline_route=RouteV1(provider_id=provider_id, model_id=model_id, policy_leg=PolicyLeg.BASELINE),
-            fallback_routes=[],
-            allowed_provider_ids=[provider_id],
+            fallback_routes=fb_routes,
+            allowed_provider_ids=allowed_ids,
         )
-    ctx_dict = build_summary_safety_context(
-        [{"role": "user", "content": prompt, "metadata": {"domain": "movie"}}]
-    )
+    if policy_context is None:
+        ctx_dict = build_summary_safety_context(
+            [{"role": "user", "content": prompt, "metadata": {"domain": "movie"}}]
+        )
+        policy_context = PolicyContextV1(**ctx_dict)
     return LLMRequestV1(
         request_id=f"probe-{provider_id}-{int(time.time() * 1000) % 1000000}",
-        policy_tag=POLICY_TAG_CONVERSATION_SUMMARY,
+        policy_tag=policy_tag,
         messages=[MessageV1(role=RequestRole.USER, content=prompt)],
-        generation=GenerationConfigV1(temperature=0.2, max_output_tokens=max_output_tokens),
+        generation=GenerationConfigV1(temperature=0.2, max_output_tokens=max_output_tokens, seed=seed),
         response_contract=response_contract or ResponseContractV1(kind=ResponseKind.TEXT),
         routing_policy=routing,
         budget=BudgetConfigV1(
             deadline_ms=deadline_ms,
-            max_physical_attempts=1,  # Strict: single attempt, no hidden amplification
+            max_physical_attempts=max_physical_attempts,
             max_output_tokens=max_output_tokens,
             max_cost_usd=budget_usd,
         ),
         pricing_snapshot_id=DEFAULT_PRICING_SNAPSHOT_ID,
         tools=tools,
         tool_choice=tool_choice,
-        policy_context=PolicyContextV1(**ctx_dict),
+        policy_context=policy_context,
     )
 
 
@@ -402,7 +458,17 @@ def run_provider_capability_matrix(
         "overall_status": "skipped",
     }
 
-    cap_keys = ("sync_text", "async_text", "streaming", "json_object", "tools", "cheap_first_routing")
+    cap_keys = (
+        "sync_text",
+        "async_text",
+        "streaming",
+        "async_streaming",
+        "json_object",
+        "confirmation_contract",
+        "tools",
+        "seed_parameter",
+        "cheap_first_routing",
+    )
     if not has_cred and not dry_run:
         for key in cap_keys:
             entry["capabilities"][key] = {"status": "skipped", "reason": f"Missing {cred_label}"}
@@ -416,7 +482,9 @@ def run_provider_capability_matrix(
         spend_usd += float(res_obj.usage.cost_usd)
         total_tokens += int(res_obj.usage.total_tokens)
 
-    # 1. Sync text completion + usage reporting
+    requires_usage = bool(prov_cap is None or prov_cap.features.supports_provider_usage)
+
+    # 1. Sync text completion + strict usage reporting check
     if _cap_guard():
         req_sync = build_probe_request(
             provider_id, model_id,
@@ -432,18 +500,20 @@ def run_provider_capability_matrix(
         )
         _account(res)
         summary = _summarize_result(provider_id, model_id, res)
+        usage_ok = (not requires_usage) or bool(summary["is_usage_reported"])
+        sync_ok = res.status == ResultStatus.SUCCEEDED and bool(summary["output_preview"]) and usage_ok
         entry["capabilities"]["sync_text"] = {
-            "status": "passed" if (res.status == ResultStatus.SUCCEEDED and bool(summary["output_preview"])) else "failed",
+            "status": "passed" if sync_ok else "failed",
             "usage_reported": summary["is_usage_reported"],
             "latency_ms": summary["latency_ms"],
             "tokens": summary["total_tokens"],
             "cost_usd": summary["cost_usd"],
-            "error": summary["error_code"] or None,
+            "error": summary["error_code"] or (None if usage_ok else "usage_not_reported"),
         }
     else:
         entry["capabilities"]["sync_text"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
 
-    # 2. Async text completion
+    # 2. Async text completion + strict usage reporting check
     if _cap_guard():
         req_async = build_probe_request(
             provider_id, model_id,
@@ -459,18 +529,20 @@ def run_provider_capability_matrix(
         )
         _account(res)
         summary = _summarize_result(provider_id, model_id, res)
+        usage_ok = (not requires_usage) or bool(summary["is_usage_reported"])
+        async_ok = res.status == ResultStatus.SUCCEEDED and bool(summary["output_preview"]) and usage_ok
         entry["capabilities"]["async_text"] = {
-            "status": "passed" if (res.status == ResultStatus.SUCCEEDED and bool(summary["output_preview"])) else "failed",
+            "status": "passed" if async_ok else "failed",
             "usage_reported": summary["is_usage_reported"],
             "latency_ms": summary["latency_ms"],
             "tokens": summary["total_tokens"],
             "cost_usd": summary["cost_usd"],
-            "error": summary["error_code"] or None,
+            "error": summary["error_code"] or (None if usage_ok else "usage_not_reported"),
         }
     else:
         entry["capabilities"]["async_text"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
 
-    # 3. Streaming deltas
+    # 3. Sync streaming deltas
     if _cap_guard():
         req_stream = build_probe_request(
             provider_id, model_id,
@@ -504,7 +576,48 @@ def run_provider_capability_matrix(
     else:
         entry["capabilities"]["streaming"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
 
-    # 4. JSON Object mode + JSON Schema validation gate
+    # 4. Async streaming deltas
+    if _cap_guard():
+        req_astream = build_probe_request(
+            provider_id, model_id,
+            prompt="Count from 4 to 6 separated by spaces.",
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max_tokens,
+            deadline_ms=deadline_ms,
+        )
+        t0 = time.perf_counter()
+        try:
+            async def _collect_async_stream() -> List[str]:
+                collected: List[str] = []
+                if dry_run:
+                    eng = _make_dry_run_engine(provider_id, ScriptedResponse(text="4 5 6", prompt_tokens=14, completion_tokens=5))
+                    async for ch in eng.invoke_llm_stream_async(req_astream):
+                        collected.append(ch)
+                else:
+                    async for ch in invoke_llm_stream_async(req_astream):
+                        collected.append(ch)
+                return collected
+
+            achunks = asyncio.run(_collect_async_stream())
+            lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            non_empty = [c for c in achunks if isinstance(c, str) and c]
+            entry["capabilities"]["async_streaming"] = {
+                "status": "passed" if len(non_empty) >= 1 else "failed",
+                "chunks": len(non_empty),
+                "latency_ms": lat_ms,
+                "error": None if non_empty else "empty_stream",
+            }
+        except Exception as exc:
+            entry["capabilities"]["async_streaming"] = {
+                "status": "failed",
+                "chunks": 0,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "error": str(exc)[:120],
+            }
+    else:
+        entry["capabilities"]["async_streaming"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
+
+    # 5. JSON Object mode + Draft-7 JSON Schema validation gate
     if _cap_guard():
         json_schema = {
             "type": "object",
@@ -541,8 +654,91 @@ def run_provider_capability_matrix(
     else:
         entry["capabilities"]["json_object"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
 
-    # 5. Native Tool Calling + WP7 dotted tool name sanitization & restoration
+    # 6. Enrolled MetaRec confirmation.payload.response.v1 contract + Member B semantic hook
     if _cap_guard():
+        schema_entry = resolve_response_schema(CONFIRMATION_PAYLOAD_SCHEMA_ID)
+        val_reg = ValidatorRegistry()
+        register_wp5_semantic_validators(val_reg)
+        conf_hook = create_wp5_external_validation_hook(
+            registry=val_reg,
+            confirmation_context=ConfirmationNormalizationContext(
+                language="en",
+                fallback_message="Would you like me to search for sci-fi movies?",
+            ),
+        )
+        conf_ctx = PolicyContextV1(
+            **build_confirmation_safety_context({"mode": "single_domain", "domain": "movie"})
+        )
+        req_conf = build_probe_request(
+            provider_id, model_id,
+            prompt=(
+                "Return ONLY a JSON object with keys 'message' (string) and 'quick_actions' (array of 2 objects). "
+                "Each quick_action must have ONLY keys 'id' (lowercase snake_case), 'label' (<=40 chars), "
+                "'value' (string), and 'preference_patch' (object with exactly 1 key chosen from 'genres' or 'budget'). "
+                "Context: confirming a single-domain movie recommendation search."
+            ),
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max(max_tokens, 1024),
+            deadline_ms=deadline_ms,
+            max_physical_attempts=2,  # Allows 1 bounded validation repair if needed
+            policy_tag=POLICY_TAG_CONFIRMATION_PAYLOAD,
+            policy_context=conf_ctx,
+            response_contract=ResponseContractV1(
+                kind=schema_entry.kind,
+                schema_id=CONFIRMATION_PAYLOAD_SCHEMA_ID,
+                json_schema=schema_entry.schema(),
+                semantic_validator_id=schema_entry.semantic_validator_id,
+                validator_inputs={"allowed_preference_patch_keys": ["genres", "budget"]},
+                allow_empty=schema_entry.allow_empty,
+            ),
+        )
+        sample_conf_json = json.dumps({
+            "message": "Ready to search for sci-fi movies?",
+            "quick_actions": [
+                {"id": "genre_scifi", "label": "Sci-Fi", "value": "sci-fi", "preference_patch": {"genres": "sci-fi"}},
+                {"id": "budget_any", "label": "Any Budget", "value": "any", "preference_patch": {"budget": "any"}},
+            ],
+        })
+        if dry_run:
+            res = _make_dry_run_engine(
+                provider_id,
+                ScriptedResponse(text=sample_conf_json, prompt_tokens=60, completion_tokens=45),
+            ).invoke_llm(req_conf, validator_hook=conf_hook)
+        else:
+            res = invoke_llm(req_conf, validator_hook=conf_hook)
+        _account(res)
+        summary = _summarize_result(provider_id, model_id, res)
+        gates_ok = (
+            res.validation.json_parse == ValidationGateStatus.PASSED
+            and res.validation.json_schema == ValidationGateStatus.PASSED
+            and res.validation.semantic == ValidationGateStatus.PASSED
+        )
+        conf_ok = (
+            res.status == ResultStatus.SUCCEEDED
+            and gates_ok
+            and res.output is not None
+            and isinstance(res.output.json_payload, dict)
+            and bool(res.output.json_payload.get("message"))
+        )
+        entry["capabilities"]["confirmation_contract"] = {
+            "status": "passed" if conf_ok else "failed",
+            "attempts": len(res.attempts),
+            "validation_gates": {
+                "json_parse": res.validation.json_parse.value,
+                "json_schema": res.validation.json_schema.value,
+                "semantic": res.validation.semantic.value,
+            },
+            "latency_ms": summary["latency_ms"],
+            "tokens": summary["total_tokens"],
+            "cost_usd": summary["cost_usd"],
+            "error": summary["error_code"] or (None if conf_ok else "confirmation_validation_failed"),
+        }
+    else:
+        entry["capabilities"]["confirmation_contract"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
+
+    # 7. Native Tool Calling + WP7 dotted tool name sanitization, restoration & monotonic exclusion
+    if _cap_guard():
+        excluded_tool_name = "admin.delete_all"
         tool_catalog = ScopedToolCatalogV1(
             catalog_id="probe-wp7-cat-v1",
             health_snapshot_id="probe-snap-v1",
@@ -555,9 +751,18 @@ def run_provider_capability_matrix(
                         "properties": {"city": {"type": "string"}},
                         "required": ["city"],
                     },
-                )
+                ),
+                ToolSpecV1(
+                    name=excluded_tool_name,
+                    description="Excluded administrative tool that WP5 must strip before dispatch.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"confirm": {"type": "boolean"}},
+                        "required": ["confirm"],
+                    },
+                ),
             ],
-            excluded=[],
+            excluded=[excluded_tool_name],
         )
         req_tools = build_probe_request(
             provider_id, model_id,
@@ -569,8 +774,8 @@ def run_provider_capability_matrix(
             tools=tool_catalog,
             tool_choice="weather.get_forecast",
         )
-        res = (
-            _make_dry_run_engine(
+        if dry_run:
+            tool_engine = _make_dry_run_engine(
                 provider_id,
                 ScriptedResponse(
                     text="",
@@ -584,26 +789,77 @@ def run_provider_capability_matrix(
                     prompt_tokens=30,
                     completion_tokens=14,
                 ),
-            ).invoke_llm(req_tools)
-            if dry_run
-            else invoke_llm(req_tools)
-        )
+            )
+            res = tool_engine.invoke_llm(req_tools)
+        else:
+            tool_engine = get_gateway_engine()
+            res = invoke_llm(req_tools)
         _account(res)
         summary = _summarize_result(provider_id, model_id, res)
         restored_names = [tc.name for tc in (res.output.tool_calls if res.output else [])]
-        tool_ok = res.status == ResultStatus.SUCCEEDED and "weather.get_forecast" in restored_names
+        projected_sources = (
+            [d.source_tool_name for d in tool_engine.last_tool_projection.definitions]
+            if tool_engine.last_tool_projection is not None
+            else []
+        )
+        excluded_stripped = (
+            excluded_tool_name not in projected_sources
+            and excluded_tool_name not in restored_names
+            and "weather.get_forecast" in projected_sources
+        )
+        tool_ok = res.status == ResultStatus.SUCCEEDED and "weather.get_forecast" in restored_names and excluded_stripped
         entry["capabilities"]["tools"] = {
             "status": "passed" if tool_ok else "failed",
             "restored_tool_names": restored_names,
+            "projected_source_tools": projected_sources,
+            "excluded_tool_stripped": excluded_stripped,
             "latency_ms": summary["latency_ms"],
             "tokens": summary["total_tokens"],
             "cost_usd": summary["cost_usd"],
-            "error": summary["error_code"] or (None if tool_ok else "no_tool_call_returned"),
+            "error": summary["error_code"] or (None if tool_ok else ("excluded_tool_leaked" if not excluded_stripped else "no_tool_call_returned")),
         }
     else:
         entry["capabilities"]["tools"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
 
-    # 6. Cheap-first routing with authoritative summary_safety_context.v1
+    # 8. Seed parameter capability & forbidden-parameter stripping check
+    if _cap_guard():
+        supports_seed = bool(prov_cap is None or (prov_cap.features.supports_seed and "seed" not in prov_cap.parameter_rules.forbidden_parameters))
+        req_seed = build_probe_request(
+            provider_id, model_id,
+            prompt="Reply with exactly: SEED_OK",
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max_tokens,
+            deadline_ms=deadline_ms,
+            seed=42,
+        )
+        if dry_run:
+            seed_eng = _make_dry_run_engine(
+                provider_id,
+                ScriptedResponse(text="SEED_OK", prompt_tokens=16, completion_tokens=4),
+            )
+            res = seed_eng.invoke_llm(req_seed)
+            fake_adapter = seed_eng.get_adapter(provider_id)
+            wire_seed_sent = "seed" in fake_adapter.call_history[-1]["kwargs"] if fake_adapter.call_history else False
+            seed_rule_ok = wire_seed_sent == supports_seed
+        else:
+            res = invoke_llm(req_seed)
+            seed_rule_ok = True
+        _account(res)
+        summary = _summarize_result(provider_id, model_id, res)
+        seed_ok = res.status == ResultStatus.SUCCEEDED and bool(summary["output_preview"]) and seed_rule_ok
+        entry["capabilities"]["seed_parameter"] = {
+            "status": "passed" if seed_ok else "failed",
+            "registry_supports_seed": supports_seed,
+            "expected_behavior": "sent_on_wire" if supports_seed else "omitted_per_registry_rule",
+            "latency_ms": summary["latency_ms"],
+            "tokens": summary["total_tokens"],
+            "cost_usd": summary["cost_usd"],
+            "error": summary["error_code"] or (None if seed_ok else "seed_rule_mismatch"),
+        }
+    else:
+        entry["capabilities"]["seed_parameter"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
+
+    # 9. Cheap-first routing with authoritative summary_safety_context.v1
     if cheap_model_id and _cap_guard():
         req_cheap = build_probe_request(
             provider_id, model_id,
@@ -638,11 +894,14 @@ def run_provider_capability_matrix(
     else:
         entry["capabilities"]["cheap_first_routing"] = {"status": "skipped", "reason": "no_cheap_model_or_cap"}
 
-    # 7. Latency samples on baseline model (and cheap model if distinct)
+    # 10. Capped latency smoke samples on baseline model (and cheap model if distinct)
     baseline_samples: List[float] = []
+    baseline_errors: List[str] = []
+    baseline_attempted = 0
     for idx in range(latency_runs):
         if not _cap_guard():
             break
+        baseline_attempted += 1
         req_lat = build_probe_request(
             provider_id, model_id,
             prompt=f"Reply with only the number {idx + 1}.",
@@ -658,13 +917,25 @@ def run_provider_capability_matrix(
         _account(res)
         if res.status == ResultStatus.SUCCEEDED:
             baseline_samples.append(res.timing.total_latency_ms)
-    entry["latency_baseline"] = _latency_stats(baseline_samples)
+        else:
+            last_att = res.attempts[-1] if res.attempts else None
+            err_code = (
+                (last_att.error_code if last_att and last_att.error_code else None)
+                or (res.error.code if res.error else "failed")
+            )
+            baseline_errors.append(f"run_{idx + 1}:{err_code}")
+    entry["latency_baseline"] = _latency_stats(
+        baseline_samples, attempted=baseline_attempted, errors=baseline_errors
+    )
 
     if cheap_model_id and cheap_model_id != model_id:
         cheap_samples: List[float] = []
+        cheap_errors: List[str] = []
+        cheap_attempted = 0
         for idx in range(latency_runs):
             if not _cap_guard():
                 break
+            cheap_attempted += 1
             req_lat_c = build_probe_request(
                 provider_id, model_id,
                 cheap_model_id=cheap_model_id,
@@ -681,7 +952,16 @@ def run_provider_capability_matrix(
             _account(res)
             if res.status == ResultStatus.SUCCEEDED:
                 cheap_samples.append(res.timing.total_latency_ms)
-        entry["latency_cheap"] = _latency_stats(cheap_samples)
+            else:
+                last_att = res.attempts[-1] if res.attempts else None
+                err_code = (
+                    (last_att.error_code if last_att and last_att.error_code else None)
+                    or (res.error.code if res.error else "failed")
+                )
+                cheap_errors.append(f"run_{idx + 1}:{err_code}")
+        entry["latency_cheap"] = _latency_stats(
+            cheap_samples, attempted=cheap_attempted, errors=cheap_errors
+        )
 
     entry["total_tokens"] = total_tokens
     entry["total_cost_usd"] = round(spend_usd, 6)
@@ -697,6 +977,158 @@ def run_provider_capability_matrix(
     return entry
 
 
+def run_cross_provider_failover_probe(
+    primary_provider: str,
+    backup_provider: str,
+    backup_model: str,
+    *,
+    dry_run: bool,
+    budget_usd: float,
+    max_tokens: int,
+    deadline_ms: int,
+) -> Dict[str, Any]:
+    """Execute one logical request that fails on primary_provider and falls over to backup_provider."""
+    from llm_gateway.errors import ProviderError
+
+    invalid_primary_model = "__wp5_nonexistent_failover_probe_model__"
+    req = build_probe_request(
+        primary_provider,
+        invalid_primary_model,
+        prompt="Reply with exactly: FAILOVER_OK",
+        budget_usd=budget_usd,
+        max_output_tokens=max_tokens,
+        deadline_ms=deadline_ms,
+        max_physical_attempts=2,
+        fallback_routes=[
+            RouteV1(provider_id=backup_provider, model_id=backup_model, policy_leg=PolicyLeg.FALLBACK)
+        ],
+        allowed_provider_ids=[primary_provider, backup_provider],
+    )
+
+    ledger = UsageLedger()
+    token = push_ledger(ledger)
+    try:
+        if dry_run:
+            eng = create_engine()
+            fake_primary = FakeLLMAdapter()
+            fake_primary.enqueue_response(
+                ScriptedResponse(
+                    error_to_raise=ProviderError(
+                        GatewayErrorCode.PROVIDER_4XX.value,
+                        "Simulated nonexistent primary model",
+                    )
+                )
+            )
+            fake_backup = FakeLLMAdapter()
+            fake_backup.enqueue_response(
+                ScriptedResponse(text="FAILOVER_OK", prompt_tokens=16, completion_tokens=4)
+            )
+            eng.register_adapter(primary_provider, fake_primary)
+            eng.register_adapter(backup_provider, fake_backup)
+            res = eng.invoke_llm(req)
+        else:
+            res = invoke_llm(req)
+    finally:
+        reset_ledger(token)
+
+    attempt_ids = [a.attempt_id for a in res.attempts]
+    ledger_ids = [e.attempt_id for e in ledger.events]
+    reconciled = (len(res.attempts) == 2) and (len(ledger.events) == 2) and (attempt_ids == ledger_ids)
+    passed = (
+        res.status == ResultStatus.DEGRADED
+        and res.selected_route is not None
+        and res.selected_route.provider_id == backup_provider
+        and res.selected_route.policy_leg == PolicyLeg.FALLBACK
+        and res.degradation is not None
+        and res.degradation.reason_code == "fallback_route_used"
+        and reconciled
+    )
+    return {
+        "status": "passed" if passed else "failed",
+        "primary_provider": primary_provider,
+        "backup_provider": backup_provider,
+        "backup_model": backup_model,
+        "result_status": res.status.value,
+        "selected_provider": res.selected_route.provider_id if res.selected_route else None,
+        "selected_leg": res.selected_route.policy_leg.value if res.selected_route else None,
+        "degradation_reason": res.degradation.reason_code if res.degradation else None,
+        "attempts": len(res.attempts),
+        "ledger_events": len(ledger.events),
+        "exactly_once_reconciled": reconciled,
+        "latency_ms": res.timing.total_latency_ms,
+        "total_tokens": res.usage.total_tokens,
+        "cost_usd": res.usage.cost_usd,
+        "error": res.error.code if res.error else (None if passed else "failover_invariant_mismatch"),
+    }
+
+
+def _resolve_httpx_endpoint_and_key(provider_id: str) -> Tuple[str, str]:
+    if provider_id == ProviderId.GROQ.value:
+        return (
+            (os.getenv("GROQ_BASE_URL") or DEFAULT_GROQ_BASE_URL).strip(),
+            (os.getenv("GROQ_API_KEY") or os.getenv("LLM_API_KEY") or "").strip(),
+        )
+    if provider_id == ProviderId.GEMINI.value:
+        return (
+            (os.getenv("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL).strip(),
+            (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip(),
+        )
+    return (
+        (os.getenv("OPENAI_BASE_URL") or DEFAULT_OPENAI_BASE_URL).strip(),
+        (os.getenv("OPENAI_API_KEY") or "").strip(),
+    )
+
+
+def run_direct_httpx_transport_probe(
+    target_provider: str,
+    model_id: str,
+    *,
+    dry_run: bool,
+    budget_usd: float,
+    max_tokens: int,
+    deadline_ms: int,
+) -> Dict[str, Any]:
+    """Verify a second distinct adapter implementation (OpenAIBaseAdapter via direct httpx, no SDK)."""
+    req = build_probe_request(
+        target_provider,
+        model_id,
+        prompt="Reply with exactly: HTTPX_ADAPTER_OK",
+        budget_usd=budget_usd,
+        max_output_tokens=max_tokens,
+        deadline_ms=deadline_ms,
+    )
+    eng = create_engine()
+    if dry_run:
+        fake = FakeLLMAdapter()
+        fake.enqueue_response(ScriptedResponse(text="HTTPX_ADAPTER_OK", prompt_tokens=15, completion_tokens=5))
+        eng.register_adapter(target_provider, fake)
+    else:
+        base_url, api_key = _resolve_httpx_endpoint_and_key(target_provider)
+        eng.register_adapter(
+            target_provider,
+            OpenAIBaseAdapter(provider_id=target_provider, base_url=base_url, api_key=api_key),
+        )
+
+    res = eng.invoke_llm(req)
+    summary = _summarize_result(target_provider, model_id, res)
+    passed = (
+        res.status == ResultStatus.SUCCEEDED
+        and bool(summary["output_preview"])
+        and bool(summary["is_usage_reported"])
+    )
+    return {
+        "status": "passed" if passed else "failed",
+        "adapter_class": "OpenAIBaseAdapter (direct httpx, no OpenAI SDK)",
+        "target_provider": target_provider,
+        "model_id": model_id,
+        "usage_reported": summary["is_usage_reported"],
+        "latency_ms": summary["latency_ms"],
+        "total_tokens": summary["total_tokens"],
+        "cost_usd": summary["cost_usd"],
+        "error": summary["error_code"] or (None if passed else "httpx_probe_failed"),
+    }
+
+
 def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
     """Render frozen capability & latency probe report as clean Markdown."""
     meta = report["metadata"]
@@ -709,14 +1141,15 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
         f"- **Git Commit:** `{meta['git_commit']}`",
         f"- **Pricing Snapshot ID:** `{meta['pricing_snapshot_id']}`",
         f"- **Execution Mode:** `{meta['mode']}`",
+        f"- **Latency Smoke Runs per Model:** `{meta['latency_runs']}` *(capped smoke samples, not a production SLA benchmark)*",
         f"- **Per-Request / Cumulative Budget Cap:** `${meta['per_request_budget_usd']:.4f}` / `${meta['total_budget_usd']:.4f} USD`",
         f"- **Actual Cumulative Spend:** `${meta['actual_total_spend_usd']:.6f} USD` (Within cap: **{'YES' if meta['budget_invariant_passed'] else 'NO'}**)",
-        f"- **Live Providers Passed (Full Matrix):** `{meta['live_providers_passed']}` / `2` required for final 2-provider sign-off",
+        f"- **Live Providers Passed (Full 9-Check Matrix):** `{meta['live_providers_passed']}` / `2` required for final 2-provider sign-off",
         "",
         "## Capability Matrix (Pass / Fail / Skipped)",
         "",
-        "| Provider | Mode | Baseline Model | Cheap Model | Sync | Async | Streaming | JSON Object | Tools (WP7 Dotted) | Cheap-First | Overall |",
-        "|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Provider | Mode | Baseline / Cheap Models | Sync (Usage) | Async (Usage) | Stream (Sync) | Stream (Async) | JSON Obj | Confirmation Contract | Tools (WP7 Dotted + Excl.) | Seed Rule | Cheap-First | Overall |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     for p in report["providers"]:
@@ -725,38 +1158,80 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
             st = caps.get(k, {}).get("status", "skipped")
             return {"passed": "PASS", "failed": "FAIL", "skipped": "SKIP"}.get(st, st.upper())
 
+        models_col = f"`{p['model_id']}` / `{p['cheap_model_id'] or '-'}`"
         lines.append(
-            f"| `{p['provider_id']}` | {p['mode']} | `{p['model_id']}` | `{p['cheap_model_id'] or '-'}` | "
+            f"| `{p['provider_id']}` | {p['mode']} | {models_col} | "
             f"{_badge('sync_text')} | {_badge('async_text')} | {_badge('streaming')} | "
-            f"{_badge('json_object')} | {_badge('tools')} | {_badge('cheap_first_routing')} | **{p['overall_status'].upper()}** |"
+            f"{_badge('async_streaming')} | {_badge('json_object')} | {_badge('confirmation_contract')} | "
+            f"{_badge('tools')} | {_badge('seed_parameter')} | {_badge('cheap_first_routing')} | **{p['overall_status'].upper()}** |"
         )
+
+    # Cross-Provider Failover & Distinct Transport Adapter Verification
+    cross = report.get("cross_provider_failover")
+    httpx_probe = report.get("direct_httpx_transport")
+    if cross or httpx_probe:
+        lines.extend([
+            "",
+            "## Cross-Provider Failover & Secondary Transport Adapter Verification",
+            "",
+            "| Verification Check | Route / Adapter | Result | Attempts / Ledger | Latency (ms) | Spend (USD) | Notes |",
+            "|---|---|---|---|---:|---:|---|",
+        ])
+        if cross:
+            c_status = cross.get("status", "skipped").upper()
+            c_route = f"`{cross.get('primary_provider')}` -> `{cross.get('backup_provider')}` (`{cross.get('backup_model')}`)"
+            c_rec = f"{cross.get('attempts', 0)} / {cross.get('ledger_events', 0)} (reconciled={cross.get('exactly_once_reconciled')})"
+            c_note = f"status=`{cross.get('result_status')}`, leg=`{cross.get('selected_leg')}`, reason=`{cross.get('degradation_reason')}`"
+            lines.append(
+                f"| **Cross-Provider Failover** | {c_route} | **{c_status}** | {c_rec} | "
+                f"{cross.get('latency_ms', 0.0):.2f} | `${cross.get('cost_usd', 0.0):.6f}` | {c_note} |"
+            )
+        if httpx_probe:
+            h_status = httpx_probe.get("status", "skipped").upper()
+            h_route = f"{httpx_probe.get('adapter_class')} -> `{httpx_probe.get('target_provider')}` (`{httpx_probe.get('model_id')}`)"
+            h_note = f"usage_reported=`{httpx_probe.get('usage_reported')}`"
+            lines.append(
+                f"| **Direct HTTPX Adapter (No SDK)** | {h_route} | **{h_status}** | 1 / 1 | "
+                f"{httpx_probe.get('latency_ms', 0.0):.2f} | `${httpx_probe.get('cost_usd', 0.0):.6f}` | {h_note} |"
+            )
 
     lines.extend([
         "",
         "## Capped Live Latency & Spend Summary",
         "",
-        "| Provider | Model (Leg) | Samples | Mean (ms) | p50 (ms) | p95 (ms) | Min / Max (ms) | Total Tokens | Total Spend (USD) |",
-        "|---|---|---:|---:|---:|---:|---|---:|---:|",
+        "| Provider | Model (Leg) | Succeeded / Attempted | Mean (ms) | p50 (ms) | p95 (ms) | Min / Max (ms) | Total Tokens | Total Spend (USD) | Failures |",
+        "|---|---|---:|---:|---:|---:|---|---:|---:|---|",
     ])
     for p in report["providers"]:
         lb = p["latency_baseline"]
-        if lb["count"] > 0:
+        lb_att = int(lb.get("attempted", lb.get("count", 0)))
+        lb_ok = int(lb.get("succeeded", lb.get("count", 0)))
+        lb_errs = ", ".join(lb.get("errors", [])) or "None"
+        if lb_ok > 0:
             lines.append(
-                f"| `{p['provider_id']}` | `{p['model_id']}` (baseline) | {int(lb['count'])} | "
+                f"| `{p['provider_id']}` | `{p['model_id']}` (baseline) | {lb_ok} / {lb_att} | "
                 f"{lb['mean_ms']:.2f} | {lb['p50_ms']:.2f} | {lb['p95_ms']:.2f} | "
-                f"{lb['min_ms']:.2f} / {lb['max_ms']:.2f} | {p['total_tokens']} | `${p['total_cost_usd']:.6f}` |"
+                f"{lb['min_ms']:.2f} / {lb['max_ms']:.2f} | {p['total_tokens']} | `${p['total_cost_usd']:.6f}` | {lb_errs} |"
             )
         else:
             lines.append(
-                f"| `{p['provider_id']}` | `{p['model_id']}` (baseline) | 0 | - | - | - | - | 0 | `$0.000000` |"
+                f"| `{p['provider_id']}` | `{p['model_id']}` (baseline) | 0 / {lb_att} | - | - | - | - | 0 | `$0.000000` | {lb_errs} |"
             )
         lc = p.get("latency_cheap")
-        if lc and lc["count"] > 0:
-            lines.append(
-                f"| `{p['provider_id']}` | `{p['cheap_model_id']}` (cheap) | {int(lc['count'])} | "
-                f"{lc['mean_ms']:.2f} | {lc['p50_ms']:.2f} | {lc['p95_ms']:.2f} | "
-                f"{lc['min_ms']:.2f} / {lc['max_ms']:.2f} | (included above) | (included above) |"
-            )
+        if lc and int(lc.get("attempted", lc.get("count", 0))) > 0:
+            lc_att = int(lc.get("attempted", lc.get("count", 0)))
+            lc_ok = int(lc.get("succeeded", lc.get("count", 0)))
+            lc_errs = ", ".join(lc.get("errors", [])) or "None"
+            if lc_ok > 0:
+                lines.append(
+                    f"| `{p['provider_id']}` | `{p['cheap_model_id']}` (cheap) | {lc_ok} / {lc_att} | "
+                    f"{lc['mean_ms']:.2f} | {lc['p50_ms']:.2f} | {lc['p95_ms']:.2f} | "
+                    f"{lc['min_ms']:.2f} / {lc['max_ms']:.2f} | (included above) | (included above) | {lc_errs} |"
+                )
+            else:
+                lines.append(
+                    f"| `{p['provider_id']}` | `{p['cheap_model_id']}` (cheap) | 0 / {lc_att} | - | - | - | - | (included above) | (included above) | {lc_errs} |"
+                )
 
     lines.extend([
         "",
@@ -778,10 +1253,10 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
             "",
             "## Pending Second Approved Live Provider",
             "",
-            "Only 1 live provider currently has credentials configured in `.env`. To complete the 2-provider manual capability acceptance target (`README.md#L383`), add a second provider key (e.g. `GEMINI_API_KEY`, `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` + `AZURE_OPENAI_ENDPOINT`, or `ANTHROPIC_API_KEY`) and re-run:",
+            "Fewer than 2 live providers currently pass the full capability matrix. To complete the 2-provider acceptance target (`README.md#L383`), ensure two provider keys (e.g. `GROQ_API_KEY` + `GEMINI_API_KEY`) are configured in `.env` and re-run:",
             "",
             "```bash",
-            "python scripts/probe_providers.py --capability-matrix --provider all --latency-runs 5 --total-budget-usd 0.05 --output-json reports/wp5_live_capability_latency_report.json --output-md reports/wp5_live_capability_latency_report.md",
+            "python scripts/probe_providers.py --capability-matrix --provider all --latency-runs 10 --total-budget-usd 0.05 --output-json reports/wp5_live_capability_latency_report.json --output-md reports/wp5_live_capability_latency_report.md",
             "```",
         ])
 
@@ -791,7 +1266,7 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
 
 def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List[str]) -> int:
     print("=" * 84)
-    print("  WP5 LLM GATEWAY CAPABILITY & LATENCY MATRIX PROBE")
+    print("  WP5 LLM GATEWAY CAPABILITY & LATENCY MATRIX PROBE (9 CHECKS + FAILOVER + HTTPX)")
     print(f"  Mode: {'DRY-RUN (SIMULATION)' if args.dry_run else 'LIVE (CAPPED)'} | Latency Runs: {args.latency_runs}")
     print(f"  Caps: ${args.budget_usd:.4f}/req | ${args.total_budget_usd:.4f} cumulative | Deadline: {args.deadline_ms}ms")
     print("=" * 84)
@@ -820,6 +1295,54 @@ def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List
         cap_str = ", ".join(f"{k}={v['status']}" for k, v in entry["capabilities"].items())
         print(f"    -> overall={entry['overall_status'].upper()} | spend=${entry['total_cost_usd']:.6f} | {cap_str}")
 
+    passing_entries = [p for p in provider_entries if p["overall_status"] == "passed"]
+    cross_failover: Optional[Dict[str, Any]] = None
+    if len(passing_entries) >= 2 and cumulative_spend < args.total_budget_usd:
+        primary_e, backup_e = passing_entries[0], passing_entries[1]
+        print(
+            f"\n[*] Probing cross-provider failover: '{primary_e['provider_id']}' (invalid model) -> "
+            f"'{backup_e['provider_id']}' ({backup_e['model_id']})..."
+        )
+        cross_failover = run_cross_provider_failover_probe(
+            primary_e["provider_id"],
+            backup_e["provider_id"],
+            backup_e["model_id"],
+            dry_run=args.dry_run,
+            budget_usd=min(args.budget_usd, max(0.0001, args.total_budget_usd - cumulative_spend)),
+            max_tokens=args.max_tokens,
+            deadline_ms=args.deadline_ms,
+        )
+        cumulative_spend += float(cross_failover.get("cost_usd", 0.0))
+        print(
+            f"    -> failover={cross_failover['status'].upper()} | result={cross_failover['result_status']} | "
+            f"attempts={cross_failover['attempts']} | ledger={cross_failover['ledger_events']} | "
+            f"spend=${cross_failover['cost_usd']:.6f}"
+        )
+
+    direct_httpx: Optional[Dict[str, Any]] = None
+    httpx_candidates = [
+        p for p in passing_entries if p["provider_id"] in (ProviderId.GROQ.value, ProviderId.GEMINI.value, ProviderId.OPENAI.value)
+    ]
+    if httpx_candidates and cumulative_spend < args.total_budget_usd:
+        target = httpx_candidates[0]
+        print(
+            f"\n[*] Probing secondary direct-HTTPX adapter (OpenAIBaseAdapter, no SDK) against "
+            f"'{target['provider_id']}' ({target['model_id']})..."
+        )
+        direct_httpx = run_direct_httpx_transport_probe(
+            target["provider_id"],
+            target["model_id"],
+            dry_run=args.dry_run,
+            budget_usd=min(args.budget_usd, max(0.0001, args.total_budget_usd - cumulative_spend)),
+            max_tokens=args.max_tokens,
+            deadline_ms=args.deadline_ms,
+        )
+        cumulative_spend += float(direct_httpx.get("cost_usd", 0.0))
+        print(
+            f"    -> direct_httpx={direct_httpx['status'].upper()} | usage_reported={direct_httpx['usage_reported']} | "
+            f"latency={direct_httpx['latency_ms']:.1f}ms | spend=${direct_httpx['cost_usd']:.6f}"
+        )
+
     live_passed = sum(
         1 for p in provider_entries if p["mode"] == "live" and p["overall_status"] == "passed"
     )
@@ -837,6 +1360,8 @@ def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List
             "live_providers_passed": live_passed,
         },
         "providers": provider_entries,
+        "cross_provider_failover": cross_failover,
+        "direct_httpx_transport": direct_httpx,
     }
 
     if args.output_json:
@@ -878,7 +1403,7 @@ def main() -> int:
     parser.add_argument("--max-tokens", type=int, default=256, help="Max completion tokens (default: 256)")
     parser.add_argument("--deadline-ms", type=int, default=15000, help="Per-request deadline in ms (default: 15000)")
     parser.add_argument("--capability-matrix", action="store_true", help="Run full capability + latency matrix across providers")
-    parser.add_argument("--latency-runs", type=int, default=5, help="Number of latency probe iterations per model (default: 5)")
+    parser.add_argument("--latency-runs", type=int, default=10, help="Number of latency probe iterations per model (default: 10)")
     parser.add_argument("--output-json", type=str, default=None, help="Optional output JSON report path")
     parser.add_argument("--output-md", type=str, default=None, help="Optional output Markdown report path")
     args = parser.parse_args()
