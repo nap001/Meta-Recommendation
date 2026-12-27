@@ -557,19 +557,14 @@ async def _invoke_managed_summary(
     return None
 
 
-async def summarize_conversation(
+async def _summarize_conversation_success_only(
     client: Union[AsyncOpenAI, AsyncAzureOpenAI],
     prior_summary: str,
     new_turns: str,
     model: str = LLM_MODEL,
     policy_context: Optional[Dict[str, Any]] = None,
-) -> str:
-    """Fold new (rolled-out) turns into a running conversation summary.
-
-    Uses the fast chat model — summarization is cheap and runs off the reply path.
-    Returns the prior summary unchanged on any failure so the caller can no-op.
-    """
-    model = _resolve_model(model)
+) -> Optional[str]:
+    """Return released summary text, or None when there is no update to persist."""
     system_prompt = (
         "You maintain a running summary of an ongoing multi-domain recommendation chat for MetaRec. "
         "Combine the previous summary with the new turns into ONE updated summary of at most "
@@ -584,17 +579,30 @@ async def summarize_conversation(
         f"New turns:\n{new_turns}\n\nUpdated summary:"
     )
     try:
-        summary = await _invoke_managed_summary(
+        return await _invoke_managed_summary(
             client,
-            model,
+            _resolve_model(model),
             system_prompt,
             user_prompt,
             policy_context=policy_context,
         )
-        return summary or prior_summary
     except Exception as exc:  # noqa: BLE001 - summary is best-effort
         print(f"[llm_service] summarize_conversation failed: {exc}")
-        return prior_summary
+        return None
+
+
+async def summarize_conversation(
+    client: Union[AsyncOpenAI, AsyncAzureOpenAI],
+    prior_summary: str,
+    new_turns: str,
+    model: str = LLM_MODEL,
+    policy_context: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Fold new turns into the summary, returning the prior summary on failure."""
+    summary = await _summarize_conversation_success_only(
+        client, prior_summary, new_turns, model=model, policy_context=policy_context
+    )
+    return prior_summary if summary is None else summary
 
 
 # Tunable parameters the gather reasoner is allowed to set per tool. Kept here as

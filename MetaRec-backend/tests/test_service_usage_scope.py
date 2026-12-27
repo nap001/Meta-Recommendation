@@ -45,11 +45,11 @@ async def test_summary_usage_flushes_even_after_request_scope_closed(monkeypatch
     monkeypatch.setattr(business_repositories, "usage_repository", FakeUsageRepository())
 
     async def fake_summarize(client, prior_summary, new_turns, model=None):
-        # What the real summarize_conversation does with the provider response.
+        # Represent an attempt reported into the summary task usage scope.
         llm_usage.record_response_usage(_Response())
         return "updated summary"
 
-    monkeypatch.setattr(llm_service, "summarize_conversation", fake_summarize)
+    monkeypatch.setattr(llm_service, "_summarize_conversation_success_only", fake_summarize)
 
     persisted_summaries: list = []
 
@@ -95,9 +95,9 @@ async def test_summary_spawn_keeps_a_task_reference(monkeypatch):
 
     async def fake_summarize(client, prior_summary, new_turns, model=None):
         await release.wait()
-        return ""
+        return None
 
-    monkeypatch.setattr(llm_service, "summarize_conversation", fake_summarize)
+    monkeypatch.setattr(llm_service, "_summarize_conversation_success_only", fake_summarize)
 
     update = SummaryUpdate(prior_summary="", new_turns_text="User: hi", new_watermark_id="m-1")
     task = asyncio.create_task(service._apply_conversation_summary("u-1", "c-1", update))
