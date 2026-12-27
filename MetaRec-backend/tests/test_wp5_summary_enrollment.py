@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -12,7 +12,7 @@ import business_repositories
 import llm_compat
 import llm_usage
 from conftest import make_service
-from conversation_context import SummaryUpdate
+from conversation_context import SummaryUpdate, compute_summary_update
 from llm_gateway import kill_switch, legacy_shim
 from llm_gateway.contracts import PolicyContextV1, PolicyLeg, ResponseKind, ResultStatus, RoutingMode
 from llm_gateway.engine.routing import determine_initial_route
@@ -152,6 +152,17 @@ async def test_summary_validation_recovery_reuses_wire_prompt(
     assert [event.attempt_id for event in ledger.events] == [attempt.attempt_id for attempt in result.attempts]
 
 
+async def test_summary_returns_empty_string_on_provider_failure_without_prior(recorded_gateway, ledger):
+    client, calls = fake_sdk(RuntimeError("fake provider failure"))
+
+    assert await summarize_conversation(client, "", "new turns", model="test-model") == ""
+    [(_, _, result)] = recorded_gateway
+    assert result.status == ResultStatus.FAILED and result.output is None
+    [attempt] = result.attempts
+    [event] = ledger.events
+    assert len(calls) == 1 and event.attempt_id == attempt.attempt_id
+
+
 async def test_summary_adapts_real_sdk_compatibility_error(recorded_gateway, ledger):
     unsupported = "Unsupported value: 'temperature' does not support 0.3 with this model."
     body = {"error": {"message": unsupported, "param": "temperature"}}
@@ -210,32 +221,109 @@ async def test_summary_rejects_incorrect_schema_before_provider(recorded_gateway
     assert result.usage.cost_usd == 0.0
 
 
-@pytest.mark.parametrize("previous", ["previous", ""], ids=["prior-summary", "no-prior-summary"])
-async def test_service_preserves_watermark_behavior_after_provider_failure(
-    recorded_gateway, monkeypatch, previous
+@pytest.mark.parametrize(
+    ("previous", "outputs"),
+    [
+        ("previous", None),
+        ("", None),
+        ("previous", ["", "   "]),
+    ],
+    ids=["provider-error-with-prior", "provider-error-without-prior", "validation-recovery-exhausted"],
+)
+async def test_service_leaves_watermark_and_pending_turns_on_failure(
+    recorded_gateway, monkeypatch, previous, outputs
 ):
     service, _ = make_service([])
-    service.async_client, calls = fake_sdk(RuntimeError("fake provider failure"))
-    persisted = []
+    outcomes = [RuntimeError("fake provider failure")] if outputs is None else [sdk_reply(text) for text in outputs]
+    service.async_client, calls = fake_sdk(*outcomes)
+    metadata = (
+        {"context_summary": {
+            "summary": previous,
+            "summarized_through_message_id": "m1",
+            "contains_itinerary_state": True,
+        }}
+        if previous else {}
+    )
+    conversation = {
+        "metadata": metadata,
+        "messages": [
+            {"id": f"m{i}", "role": "user", "content": f"fact {i}", "metadata": {"domain": "itinerary"}}
+            for i in range(1, 7)
+        ],
+    }
+    stored_before = deepcopy(metadata)
+    updated = compute_summary_update(conversation, window_turns=2, trigger_min=2)
+    assert updated is not None and updated.new_watermark_id == "m4"
+    assert "fact 2" in updated.new_turns_text
+    persist = AsyncMock()
     flushed = []
-
-    async def persist(*args):
-        persisted.append(args)
 
     async def flush(active_ledger, **_kwargs):
         flushed.extend(active_ledger.events)
 
     monkeypatch.setattr(business_repositories.conversation_repository, "update_conversation_context_summary", persist)
     monkeypatch.setattr(service, "_flush_usage_ledger", flush)
-    update = SummaryUpdate(prior_summary=previous, new_turns_text="new turns", new_watermark_id="m-2")
+    await service._apply_conversation_summary("u-1", "c-1", updated)
 
-    await service._apply_conversation_summary("u-1", "c-1", update)
-
-    assert persisted == ([("u-1", "c-1", previous, "m-2")] if previous else [])
-    assert len(calls) == len(flushed) == 1
+    persist.assert_not_awaited()
+    assert conversation["metadata"] == stored_before
+    next_update = compute_summary_update(conversation, window_turns=2, trigger_min=2)
+    assert next_update is not None
+    assert next_update.new_turns_text == updated.new_turns_text
+    assert next_update.new_watermark_id == updated.new_watermark_id
     [(_, _, result)] = recorded_gateway
     assert result.status == ResultStatus.FAILED and result.output is None
-    assert flushed[0].attempt_id == result.attempts[0].attempt_id
+    assert len(calls) == len(flushed) == len(result.attempts) == len(outcomes)
+    assert [event.attempt_id for event in flushed] == [attempt.attempt_id for attempt in result.attempts]
+    assert sum(event.total_tokens for event in flushed) == result.usage.total_tokens
+    if outputs is not None:
+        assert [attempt.attempt_kind.value for attempt in result.attempts] == ["initial", "validation_retry"]
+
+
+@pytest.mark.parametrize(
+    ("outputs", "expected", "attempt_kinds", "expected_status"),
+    [
+        (["fresh summary"], "fresh summary", ["initial"], ResultStatus.SUCCEEDED),
+        (["previous"], "previous", ["initial"], ResultStatus.SUCCEEDED),
+        (["", "recovered"], "recovered", ["initial", "validation_retry"], ResultStatus.SUCCEEDED),
+        (None, "baseline summary", ["initial", "route_fallback"], ResultStatus.DEGRADED),
+    ],
+    ids=["fresh", "identical", "validation-recovery", "degraded-fallback"],
+)
+async def test_service_persists_released_summary_once(
+    recorded_gateway, monkeypatch, outputs, expected, attempt_kinds, expected_status
+):
+    service, _ = make_service([])
+    service.llm_model = "baseline-summary"
+    context = None
+    if outputs is None:
+        monkeypatch.setenv("LLM_GATEWAY_ENROLLED_TAGS", "conversation.summary")
+        monkeypatch.setattr(kill_switch, "_GLOBAL_KILL_SWITCH", kill_switch.KillSwitchManager())
+        context = build_summary_safety_context([{"role": "user", "metadata": {"domain": "movie"}}])
+        outcomes = [RuntimeError("cheap provider failure"), sdk_reply(expected)]
+    else:
+        outcomes = [sdk_reply(text) for text in outputs]
+    service.async_client, calls = fake_sdk(*outcomes)
+    persist = AsyncMock(return_value=True)
+    flushed = []
+
+    async def flush(active_ledger, **_kwargs):
+        flushed.extend(active_ledger.events)
+
+    monkeypatch.setattr(business_repositories.conversation_repository, "update_conversation_context_summary", persist)
+    monkeypatch.setattr(service, "_flush_usage_ledger", flush)
+    updated = SummaryUpdate("previous", "new turns", "m-2", safety_context=context)
+    await service._apply_conversation_summary("u-1", "c-1", updated)
+
+    persist.assert_awaited_once_with("u-1", "c-1", expected, "m-2")
+    [(_, _, result)] = recorded_gateway
+    assert result.status == expected_status and result.output.text == expected
+    assert [attempt.attempt_kind.value for attempt in result.attempts] == attempt_kinds
+    assert len(calls) == len(flushed) == len(result.attempts) == len(outcomes)
+    assert [event.attempt_id for event in flushed] == [attempt.attempt_id for attempt in result.attempts]
+    assert sum(event.total_tokens for event in flushed) == result.usage.total_tokens
+    if outputs is None:
+        assert [call["model"] for call in calls] == ["fake-cheap-model", "baseline-summary"]
 
 
 async def test_unrelated_legacy_async_call_still_returns_raw_sdk_response(recorded_gateway, ledger):

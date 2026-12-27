@@ -3900,7 +3900,7 @@ class MetaRecService:
         it, and the request's ledger is flushed when the request returns — recording
         into it here would race the flush and silently drop the summary's tokens."""
         try:
-            from llm_service import summarize_conversation
+            from llm_service import _summarize_conversation_success_only
             from business_repositories import conversation_repository
 
             safety_context = getattr(summary_update, "safety_context", None)
@@ -3908,13 +3908,13 @@ class MetaRecService:
                 summary_kwargs: Dict[str, Any] = {"model": self.llm_model}
                 if safety_context is not None:
                     summary_kwargs["policy_context"] = safety_context
-                new_summary = await summarize_conversation(
+                new_summary = await _summarize_conversation_success_only(
                     self.async_client,
                     summary_update.prior_summary,
                     summary_update.new_turns_text,
                     **summary_kwargs,
                 )
-            if new_summary:
+            if new_summary is not None:
                 await conversation_repository.update_conversation_context_summary(
                     user_id, session_id, new_summary, summary_update.new_watermark_id
                 )
