@@ -286,6 +286,10 @@ class SummaryUpdate:
     new_turns_text: str
     new_watermark_id: Optional[str]
     safety_context: Optional[Dict[str, Any]] = None
+    contains_itinerary_state: Optional[bool] = None
+    prior_watermark_id: Optional[str] = None
+    branch_id: Optional[str] = None
+    enforce_preconditions: bool = False
 
 
 def compute_summary_update(
@@ -314,8 +318,15 @@ def compute_summary_update(
 
     metadata = conversation.get("metadata") if isinstance(conversation.get("metadata"), dict) else {}
     context_meta = metadata.get("context_summary") if isinstance(metadata.get("context_summary"), dict) else {}
-    prior_summary = str(context_meta.get("summary") or "")
-    watermark = context_meta.get("summarized_through_message_id")
+    stored_watermark = context_meta.get("summarized_through_message_id")
+    stored_branch_id = context_meta.get("branch_id") if isinstance(context_meta.get("branch_id"), str) else None
+    snapshot_matches_branch = (
+        stored_branch_id is None
+        or branch_id is None
+        or stored_branch_id == branch_id
+    )
+    prior_summary = str(context_meta.get("summary") or "") if snapshot_matches_branch else ""
+    watermark = stored_watermark if snapshot_matches_branch else None
 
     new_older = older
     if watermark:
@@ -332,16 +343,24 @@ def compute_summary_update(
     from llm_gateway.safety_context import build_summary_safety_context
 
     # Inspect all rolled-out turns (`older`) plus persisted conversation metadata
-    # before flattening to text, so prior itinerary taint in the branch is preserved.
+    # for the active branch before flattening to text, preserving same-branch
+    # itinerary taint without leaking taint across different branches.
     safety_context = build_summary_safety_context(
         older,
         conversation_metadata=metadata,
+        active_branch_id=branch_id,
     )
+    raw_itinerary_state = safety_context.get("contains_itinerary_state") if isinstance(safety_context, dict) else None
+    contains_itinerary_state = raw_itinerary_state if isinstance(raw_itinerary_state, bool) else None
     return SummaryUpdate(
         prior_summary=prior_summary,
         new_turns_text="\n".join(lines),
         new_watermark_id=_message_id(new_older[-1]),
         safety_context=safety_context,
+        contains_itinerary_state=contains_itinerary_state,
+        prior_watermark_id=stored_watermark,
+        branch_id=branch_id,
+        enforce_preconditions=True,
     )
 
 
@@ -415,7 +434,9 @@ def build_conversation_context(
     summary = ""
     context_meta = metadata.get("context_summary")
     if isinstance(context_meta, dict):
-        summary = str(context_meta.get("summary") or "")
+        stored_branch_id = context_meta.get("branch_id")
+        if stored_branch_id is None or branch_id is None or stored_branch_id == branch_id:
+            summary = str(context_meta.get("summary") or "")
     elif isinstance(context_meta, str):
         summary = context_meta
 

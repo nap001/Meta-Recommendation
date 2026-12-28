@@ -53,7 +53,16 @@ async def test_summary_usage_flushes_even_after_request_scope_closed(monkeypatch
 
     persisted_summaries: list = []
 
-    async def fake_update(user_id, conversation_id, summary, watermark_id):
+    async def fake_update(
+        user_id,
+        conversation_id,
+        summary,
+        watermark_id,
+        *,
+        contains_itinerary_state=None,
+        expected_watermark_id=business_repositories.SUMMARY_PRECONDITION_UNSET,
+        expected_branch_id=None,
+    ):
         persisted_summaries.append((user_id, conversation_id, summary, watermark_id))
         return True
 

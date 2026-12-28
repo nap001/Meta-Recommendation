@@ -960,8 +960,9 @@ async def test_summary_safety_context_enables_cheap_route_for_single_domain_and_
 
     persisted: List[Any] = []
 
-    async def fake_persist(*args):
-        persisted.append(args)
+    async def fake_persist(*args, **kwargs):
+        persisted.append((args, kwargs))
+        return True
 
     async def fake_flush(*_args, **_kwargs):
         return None
@@ -976,7 +977,10 @@ async def test_summary_safety_context_enables_cheap_route_for_single_domain_and_
     await service._apply_conversation_summary("u-1", "c-1", upd_single)
     assert len(calls_single) == 1
     assert calls_single[0]["model"] == "fake-cheap-summary"
-    assert persisted[-1][2] == "Concise movie summary."
+    assert persisted[-1][0][2] == "Concise movie summary."
+    assert persisted[-1][1]["contains_itinerary_state"] is False
+    assert persisted[-1][1]["expected_branch_id"] == "main"
+    assert persisted[-1][1]["expected_watermark_id"] is None
 
     # 2. Cross-domain rolled-out turns (movie + restaurant) -> request_mode="multi_domain" -> baseline model
     conv_multi = _make_conversation_turns(["movie", "movie", "restaurant", "restaurant", "movie", "movie"])
@@ -987,6 +991,7 @@ async def test_summary_safety_context_enables_cheap_route_for_single_domain_and_
     service.async_client, calls_multi = _fake_summary_sdk("Multi-domain summary.")
     await service._apply_conversation_summary("u-1", "c-2", upd_multi)
     assert calls_multi[0]["model"] == "baseline-summary"
+    assert persisted[-1][1]["contains_itinerary_state"] is False
 
     # 3. Itinerary-tainted earlier turn BEFORE watermark -> fails closed to baseline
     conv_itin = _make_conversation_turns(["movie", "movie", "movie", "movie", "movie", "movie", "movie", "movie"], itinerary_at=0)
@@ -999,6 +1004,8 @@ async def test_summary_safety_context_enables_cheap_route_for_single_domain_and_
     service.async_client, calls_itin = _fake_summary_sdk("Itinerary-safe summary.")
     await service._apply_conversation_summary("u-1", "c-3", upd_itin)
     assert calls_itin[0]["model"] == "baseline-summary"
+    assert persisted[-1][1]["contains_itinerary_state"] is True
+    assert persisted[-1][1]["expected_watermark_id"] == "m-1"
 
     # 4. Kill switch engaged -> even eligible single-domain summary forces baseline model
     controls.enable("incident-drill")

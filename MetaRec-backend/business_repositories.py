@@ -53,6 +53,16 @@ from conversation_tree import ConversationTree
 pwd_context = CryptContext(schemes=["pbkdf2_sha256", "bcrypt"], deprecated="auto")
 
 
+class _SummaryPreconditionUnset:
+    """Sentinel distinguishing an omitted watermark precondition from ``None`` (no prior watermark)."""
+
+    def __repr__(self) -> str:
+        return "SUMMARY_PRECONDITION_UNSET"
+
+
+SUMMARY_PRECONDITION_UNSET = _SummaryPreconditionUnset()
+
+
 def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -1114,23 +1124,83 @@ class PostgresConversationRepository:
         conversation_id: str,
         summary: str,
         watermark_id: Optional[str],
+        *,
+        contains_itinerary_state: Optional[bool] = None,
+        expected_watermark_id: Any = SUMMARY_PRECONDITION_UNSET,
+        expected_branch_id: Optional[str] = None,
     ) -> bool:
-        """Persist the rolling conversation summary + watermark on the conversation's
-        metadata (the slice of older turns it already covers), used by the context
-        builder so long chats keep memory without re-summarizing every turn."""
+        """Persist the rolling conversation summary snapshot atomically on the
+        conversation row's metadata inside a single row-locked DB transaction.
+
+        Checks optional optimistic preconditions (``expected_branch_id`` and
+        ``expected_watermark_id``) inside the same transaction; if either has
+        changed, rejects the stale write (returns ``False``) without modifying
+        any part of the existing snapshot.
+        """
+        if contains_itinerary_state is not None and not isinstance(contains_itinerary_state, bool):
+            raise TypeError("contains_itinerary_state must be a bool or None")
+        ensure_uuid(user_id)
         ensure_uuid(conversation_id)
         async with self._conversation_lock(conversation_id):
-            conversation = await self._load_conversation(user_id, conversation_id)
-            if not conversation:
-                return False
-            metadata = conversation.setdefault("metadata", {})
-            metadata["context_summary"] = {
-                "summary": summary,
-                "summarized_through_message_id": watermark_id,
-                "updated_at": utc_now().isoformat(),
-            }
-            conversation["updated_at"] = utc_now().isoformat()
-            return await self._persist_conversation_scalars(user_id, conversation)
+            async with session_scope() as session:
+                stmt = (
+                    select(ConversationORM)
+                    .where(
+                        ConversationORM.id == conversation_id,
+                        ConversationORM.user_id == user_id,
+                        ConversationORM.deleted_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                conv = await session.scalar(stmt)
+                if conv is None:
+                    return False
+
+                current_branch_id = conv.active_branch_id or self.MAIN_BRANCH_ID
+                if expected_branch_id is not None and current_branch_id != expected_branch_id:
+                    return False
+
+                existing_metadata = dict(conv.metadata_json or {})
+                existing_ctx = existing_metadata.get("context_summary")
+                existing_ctx_dict = existing_ctx if isinstance(existing_ctx, dict) else {}
+
+                if expected_watermark_id is not SUMMARY_PRECONDITION_UNSET:
+                    current_watermark = existing_ctx_dict.get("summarized_through_message_id")
+                    if current_watermark != expected_watermark_id:
+                        return False
+
+                target_branch_id = expected_branch_id or current_branch_id
+                existing_branch_id = existing_ctx_dict.get("branch_id")
+                same_branch = (
+                    existing_branch_id == target_branch_id
+                    or (existing_branch_id is None and target_branch_id == self.MAIN_BRANCH_ID)
+                )
+                existing_itinerary = existing_ctx_dict.get("contains_itinerary_state")
+
+                persisted_itinerary: Optional[bool]
+                if same_branch and existing_itinerary is True:
+                    # Monotonic True within the same conversation branch.
+                    persisted_itinerary = True
+                elif contains_itinerary_state is not None:
+                    persisted_itinerary = contains_itinerary_state
+                else:
+                    # Preserve missing metadata vs. explicit False.
+                    persisted_itinerary = None
+
+                now = utc_now()
+                snapshot: dict[str, Any] = {
+                    "summary": summary,
+                    "summarized_through_message_id": watermark_id,
+                    "branch_id": target_branch_id,
+                    "updated_at": now.isoformat(),
+                }
+                if persisted_itinerary is not None:
+                    snapshot["contains_itinerary_state"] = persisted_itinerary
+
+                existing_metadata["context_summary"] = snapshot
+                conv.metadata_json = existing_metadata
+                conv.updated_at = now
+                return True
 
 
 class PostgresTaskRepository:

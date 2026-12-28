@@ -3901,7 +3901,7 @@ class MetaRecService:
         into it here would race the flush and silently drop the summary's tokens."""
         try:
             from llm_service import _summarize_conversation_success_only
-            from business_repositories import conversation_repository
+            from business_repositories import SUMMARY_PRECONDITION_UNSET, conversation_repository
 
             safety_context = getattr(summary_update, "safety_context", None)
             async with self._usage_scope(user_id=user_id, conversation_id=session_id, task_id=None):
@@ -3915,8 +3915,24 @@ class MetaRecService:
                     **summary_kwargs,
                 )
             if new_summary is not None:
+                contains_itinerary_state = getattr(summary_update, "contains_itinerary_state", None)
+                if contains_itinerary_state is None and isinstance(safety_context, dict):
+                    raw_itinerary = safety_context.get("contains_itinerary_state")
+                    if isinstance(raw_itinerary, bool):
+                        contains_itinerary_state = raw_itinerary
+                expected_watermark_id = (
+                    getattr(summary_update, "prior_watermark_id", None)
+                    if getattr(summary_update, "enforce_preconditions", False)
+                    else SUMMARY_PRECONDITION_UNSET
+                )
                 await conversation_repository.update_conversation_context_summary(
-                    user_id, session_id, new_summary, summary_update.new_watermark_id
+                    user_id,
+                    session_id,
+                    new_summary,
+                    summary_update.new_watermark_id,
+                    contains_itinerary_state=contains_itinerary_state,
+                    expected_watermark_id=expected_watermark_id,
+                    expected_branch_id=getattr(summary_update, "branch_id", None),
                 )
         except Exception:
             import logging

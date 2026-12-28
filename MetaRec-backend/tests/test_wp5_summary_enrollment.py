@@ -315,7 +315,15 @@ async def test_service_persists_released_summary_once(
     updated = SummaryUpdate("previous", "new turns", "m-2", safety_context=context)
     await service._apply_conversation_summary("u-1", "c-1", updated)
 
-    persist.assert_awaited_once_with("u-1", "c-1", expected, "m-2")
+    persist.assert_awaited_once_with(
+        "u-1",
+        "c-1",
+        expected,
+        "m-2",
+        contains_itinerary_state=False if context is not None else None,
+        expected_watermark_id=business_repositories.SUMMARY_PRECONDITION_UNSET,
+        expected_branch_id=None,
+    )
     [(_, _, result)] = recorded_gateway
     assert result.status == expected_status and result.output.text == expected
     assert [attempt.attempt_kind.value for attempt in result.attempts] == attempt_kinds

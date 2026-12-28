@@ -204,6 +204,7 @@ def build_summary_safety_context(
     messages: List[Any],
     *,
     conversation_metadata: Optional[Dict[str, Any]] = None,
+    active_branch_id: Optional[str] = None,
     now_utc: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Derive ``summary_safety_context.v1`` from persisted message metadata before flattening.
@@ -211,9 +212,11 @@ def build_summary_safety_context(
     Per WP5 specification:
     - Inspects ``metadata["domain"] == "itinerary"``, ``metadata["graph"] == "itinerary_graph"``,
       and ``metadata["itinerary"]`` on messages being folded into the summary (plus prior
-      summary safety metadata if present).
-    - Any relevant message that cannot be classified yields ``safety_class="unknown"`` and
-      fails closed to the baseline route.
+      summary safety metadata for the same branch if present).
+    - Preserves the distinction between missing persisted itinerary metadata and an explicit
+      boolean flag, and never carries a previous branch's itinerary state onto a different branch.
+    - Any relevant message (or malformed persisted safety metadata) that cannot be classified
+      yields ``safety_class="unknown"`` and fails closed to the baseline route.
     """
     produced_at = time.time() if now_utc is None else float(now_utc)
     if not isinstance(messages, list) or not messages:
@@ -228,15 +231,44 @@ def build_summary_safety_context(
 
     if isinstance(conversation_metadata, dict):
         ctx_summary = conversation_metadata.get("context_summary")
-        if isinstance(ctx_summary, dict) and ctx_summary.get("contains_itinerary_state") is True:
-            return {
-                "contains_itinerary_state": True,
-                "request_mode": "itinerary",
-                "safety_class": "itinerary",
-                "producer_id": SUMMARY_SAFETY_PRODUCER_ID,
-                "context_version": SUMMARY_SAFETY_CONTEXT_VERSION,
-                "produced_at_utc": produced_at,
-            }
+        if isinstance(ctx_summary, dict):
+            stored_branch_id = ctx_summary.get("branch_id")
+            if stored_branch_id is not None and not isinstance(stored_branch_id, str):
+                return {
+                    "contains_itinerary_state": True,
+                    "request_mode": "itinerary",
+                    "safety_class": "unknown",
+                    "producer_id": SUMMARY_SAFETY_PRODUCER_ID,
+                    "context_version": SUMMARY_SAFETY_CONTEXT_VERSION,
+                    "produced_at_utc": produced_at,
+                }
+            # Inherit persisted summary itinerary taint only within the same branch
+            # (or from legacy pre-branch snapshots without branch_id -> fail closed).
+            branch_matches = (
+                stored_branch_id is None
+                or active_branch_id is None
+                or stored_branch_id == active_branch_id
+            )
+            if branch_matches and "contains_itinerary_state" in ctx_summary:
+                raw_flag = ctx_summary.get("contains_itinerary_state")
+                if raw_flag is True:
+                    return {
+                        "contains_itinerary_state": True,
+                        "request_mode": "itinerary",
+                        "safety_class": "itinerary",
+                        "producer_id": SUMMARY_SAFETY_PRODUCER_ID,
+                        "context_version": SUMMARY_SAFETY_CONTEXT_VERSION,
+                        "produced_at_utc": produced_at,
+                    }
+                if raw_flag is not False and raw_flag is not None:
+                    return {
+                        "contains_itinerary_state": True,
+                        "request_mode": "itinerary",
+                        "safety_class": "unknown",
+                        "producer_id": SUMMARY_SAFETY_PRODUCER_ID,
+                        "context_version": SUMMARY_SAFETY_CONTEXT_VERSION,
+                        "produced_at_utc": produced_at,
+                    }
 
     has_itinerary = False
     has_multi_domain = False
