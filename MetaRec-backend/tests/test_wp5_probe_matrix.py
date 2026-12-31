@@ -87,7 +87,7 @@ def test_projection_enforces_registry_seed_and_forbidden_parameters(
         (ProviderId.GEMINI.value, "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", False),
     ],
 )
-def test_upgraded_capability_matrix_dry_run_passes_all_9_checks(
+def test_upgraded_capability_matrix_dry_run_passes_all_12_checks(
     provider_id: str, baseline_model: str, cheap_model: str, expect_seed: bool
 ):
     entry = pp.run_provider_capability_matrix(
@@ -110,8 +110,11 @@ def test_upgraded_capability_matrix_dry_run_passes_all_9_checks(
         "json_object",
         "confirmation_contract",
         "tools",
+        "tool_auto_and_outage",
+        "prompt_embedded_tools",
         "seed_parameter",
         "cheap_first_routing",
+        "fail_closed_routing",
     }
     assert set(entry["capabilities"].keys()) == expected_keys
     for key, val in entry["capabilities"].items():
@@ -126,6 +129,10 @@ def test_upgraded_capability_matrix_dry_run_passes_all_9_checks(
     }
     assert entry["capabilities"]["tools"]["excluded_tool_stripped"] is True
     assert "admin.delete_all" not in entry["capabilities"]["tools"]["projected_source_tools"]
+    assert entry["capabilities"]["tool_auto_and_outage"]["outage_projected_count"] == 0
+    assert entry["capabilities"]["prompt_embedded_tools"]["chosen_tool"] == "tmdb.movie.search"
+    assert entry["capabilities"]["fail_closed_routing"]["selected_leg"] == "baseline"
+    assert entry["capabilities"]["fail_closed_routing"]["selected_model"] == baseline_model
     assert entry["capabilities"]["seed_parameter"]["registry_supports_seed"] is expect_seed
     assert entry["latency_baseline"]["attempted"] == 3
     assert entry["latency_baseline"]["succeeded"] == 3
@@ -246,7 +253,10 @@ def test_cross_provider_failover_and_direct_httpx_probes_dry_run_and_markdown():
     md = pp.render_capability_matrix_markdown(report)
     assert "Stream (Async)" in md
     assert "Confirmation Contract" in md
-    assert "Tools (WP7 Dotted + Excl.)" in md
+    assert "Tools (Forced)" in md
+    assert "Tools (Auto + Outage)" in md
+    assert "Prompt-Embedded Tools" in md
+    assert "Fail-Closed" in md
     assert "Seed Rule" in md
     assert "Cross-Provider Failover & Secondary Transport Adapter Verification" in md
     assert "Direct HTTPX Adapter (No SDK)" in md

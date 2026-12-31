@@ -1,9 +1,10 @@
 """Unified Multi-Provider CLI Probe & Frozen Capability/Latency Matrix Runner for WP5 LLM Gateway.
 
 Single unified provider probe entry point testing live or dry-run connectivity, full
-9-check capability matrices, cross-provider failover, direct-HTTPX transport, and
-latency distributions against Groq, Gemini, OpenAI, Azure OpenAI, and Anthropic under
-strict per-request and cumulative spending caps.
+12-check capability matrices (including fail-closed routing, auto/outage tool scoping,
+and prompt-embedded tool projection), cross-provider failover, direct-HTTPX transport,
+and latency distributions against Groq, Gemini, OpenAI, Azure OpenAI, and Anthropic
+under strict per-request and cumulative spending caps.
 
 Usage:
     # Single connectivity probe (quick mode)
@@ -298,6 +299,11 @@ def _summarize_result(provider_id: str, model_id: str, result: Any) -> Dict[str,
     last_att = result.attempts[-1] if result.attempts else None
     last_attempt_error_code = (last_att.error_code or "") if last_att is not None else ""
     last_attempt_error_msg = (last_att.error_message or "") if last_att is not None else ""
+    root_error_code = (
+        last_attempt_error_code
+        if (error_code == GatewayErrorCode.ATTEMPT_BUDGET_EXHAUSTED.value and last_attempt_error_code)
+        else error_code
+    )
     selected_model = result.selected_route.model_id if result.selected_route else model_id
     selected_leg = result.selected_route.policy_leg.value if result.selected_route else ""
 
@@ -315,6 +321,7 @@ def _summarize_result(provider_id: str, model_id: str, result: Any) -> Dict[str,
         "cost_usd": result.usage.cost_usd,
         "output_preview": (output_text[:80] + "...") if len(output_text) > 80 else output_text,
         "error_code": error_code,
+        "root_error_code": root_error_code,
         "error_msg": error_msg,
         "last_attempt_error_code": last_attempt_error_code,
         "last_attempt_error_msg": last_attempt_error_msg,
@@ -415,6 +422,7 @@ def run_provider_capability_matrix(
     remaining_budget_usd: float,
     max_tokens: int,
     deadline_ms: int,
+    pacing_seconds: float = 0.0,
 ) -> Dict[str, Any]:
     """Execute the full WP5 capability + latency matrix for one provider within a hard USD cap."""
     registry = get_provider_registry()
@@ -466,8 +474,11 @@ def run_provider_capability_matrix(
         "json_object",
         "confirmation_contract",
         "tools",
+        "tool_auto_and_outage",
+        "prompt_embedded_tools",
         "seed_parameter",
         "cheap_first_routing",
+        "fail_closed_routing",
     )
     if not has_cred and not dry_run:
         for key in cap_keys:
@@ -481,6 +492,8 @@ def run_provider_capability_matrix(
         nonlocal spend_usd, total_tokens
         spend_usd += float(res_obj.usage.cost_usd)
         total_tokens += int(res_obj.usage.total_tokens)
+        if not dry_run and pacing_seconds > 0:
+            time.sleep(pacing_seconds)
 
     requires_usage = bool(prov_cap is None or prov_cap.features.supports_provider_usage)
 
@@ -894,6 +907,327 @@ def run_provider_capability_matrix(
     else:
         entry["capabilities"]["cheap_first_routing"] = {"status": "skipped", "reason": "no_cheap_model_or_cap"}
 
+    # 10. Fail-closed routing: itinerary-tainted summary_safety_context.v1 MUST force baseline model
+    if cheap_model_id and _cap_guard():
+        itinerary_ctx = PolicyContextV1(
+            **build_summary_safety_context(
+                [
+                    {
+                        "role": "user",
+                        "content": "Plan a 2-day Tokyo itinerary.",
+                        "metadata": {"domain": "itinerary", "graph": "itinerary_graph"},
+                    }
+                ]
+            )
+        )
+        req_fail_closed = build_probe_request(
+            provider_id, model_id,
+            cheap_model_id=cheap_model_id,
+            prompt="Summarize in under 10 words: User asked for a 2-day Tokyo itinerary.",
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max_tokens,
+            deadline_ms=deadline_ms,
+            policy_context=itinerary_ctx,
+        )
+        res = (
+            _make_dry_run_engine(provider_id, ScriptedResponse(text="User wants a 2-day Tokyo itinerary.", prompt_tokens=20, completion_tokens=8)).invoke_llm(req_fail_closed)
+            if dry_run
+            else invoke_llm(req_fail_closed)
+        )
+        _account(res)
+        summary = _summarize_result(provider_id, model_id, res)
+        fc_ok = (
+            res.status == ResultStatus.SUCCEEDED
+            and res.selected_route is not None
+            and res.selected_route.policy_leg == PolicyLeg.BASELINE
+            and res.selected_route.model_id == model_id
+        )
+        entry["capabilities"]["fail_closed_routing"] = {
+            "status": "passed" if fc_ok else "failed",
+            "selected_model": summary["model"],
+            "selected_leg": summary["policy_leg"],
+            "latency_ms": summary["latency_ms"],
+            "tokens": summary["total_tokens"],
+            "cost_usd": summary["cost_usd"],
+            "error": summary["error_code"] or (None if fc_ok else "fail_closed_routed_to_wrong_leg"),
+        }
+    else:
+        entry["capabilities"]["fail_closed_routing"] = {"status": "skipped", "reason": "no_cheap_model_or_cap"}
+
+    # 11. Multi-tool tool_choice="auto" selection + WP7 total-outage (all tools excluded) wire safety
+    if _cap_guard():
+        multi_catalog = ScopedToolCatalogV1(
+            catalog_id="probe-wp7-auto-v1",
+            health_snapshot_id="probe-snap-auto-v1",
+            tools=[
+                ToolSpecV1(
+                    name="weather.get_forecast",
+                    description="Get the weather forecast for a city.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                        "required": ["city"],
+                    },
+                ),
+                ToolSpecV1(
+                    name="movies.search_catalog",
+                    description="Search movies by genre or title.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                ),
+                ToolSpecV1(
+                    name="admin.delete_all",
+                    description="Excluded admin tool.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"confirm": {"type": "boolean"}},
+                        "required": ["confirm"],
+                    },
+                ),
+            ],
+            excluded=["admin.delete_all"],
+        )
+        req_auto = build_probe_request(
+            provider_id, model_id,
+            prompt="Call the weather.get_forecast tool for city='Singapore'. Do not call movies.search_catalog or reply with plain text.",
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max(max_tokens, 256),
+            deadline_ms=deadline_ms,
+            max_physical_attempts=2,
+            response_contract=ResponseContractV1(kind=ResponseKind.TOOL_CALLS, schema_id="probe.tool_auto.v1"),
+            tools=multi_catalog,
+            tool_choice="auto",
+        )
+        if dry_run:
+            auto_engine = _make_dry_run_engine(
+                provider_id,
+                ScriptedResponse(
+                    text="",
+                    tool_calls=[
+                        {
+                            "id": "call_auto_1",
+                            "type": "function",
+                            "function": {"name": "weather_get_forecast", "arguments": '{"city": "Singapore"}'},
+                        }
+                    ],
+                    prompt_tokens=34,
+                    completion_tokens=14,
+                ),
+            )
+            res_auto = auto_engine.invoke_llm(req_auto)
+        else:
+            auto_engine = get_gateway_engine()
+            res_auto = invoke_llm(req_auto)
+        _account(res_auto)
+        auto_names = [tc.name for tc in (res_auto.output.tool_calls if res_auto.output else [])]
+        auto_projected = (
+            [d.source_tool_name for d in auto_engine.last_tool_projection.definitions]
+            if auto_engine.last_tool_projection is not None
+            else []
+        )
+        auto_ok = (
+            res_auto.status == ResultStatus.SUCCEEDED
+            and "weather.get_forecast" in auto_names
+            and "admin.delete_all" not in auto_names
+            and set(auto_projected) == {"weather.get_forecast", "movies.search_catalog"}
+        )
+
+        # 11b. WP7 total-outage fixture: every tool excluded -> tools & tool_choice omitted cleanly
+        outage_catalog = ScopedToolCatalogV1(
+            catalog_id="probe-wp7-outage-v1",
+            health_snapshot_id="probe-snap-outage-v1",
+            tools=[
+                ToolSpecV1(
+                    name="weather.get_forecast",
+                    description="Temporarily unhealthy weather tool.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}},
+                        "required": ["city"],
+                    },
+                )
+            ],
+            excluded=["weather.get_forecast"],
+        )
+        req_outage = build_probe_request(
+            provider_id, model_id,
+            prompt="No tools are currently available. Reply concisely with: OUTAGE_FALLBACK_OK",
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max_tokens,
+            deadline_ms=deadline_ms,
+            max_physical_attempts=2,
+            response_contract=ResponseContractV1(kind=ResponseKind.TEXT, schema_id="probe.outage_text.v1"),
+            tools=outage_catalog,
+            tool_choice="auto",
+        )
+        if dry_run:
+            outage_engine = _make_dry_run_engine(
+                provider_id,
+                ScriptedResponse(text="OUTAGE_FALLBACK_OK", prompt_tokens=20, completion_tokens=6),
+            )
+            res_outage = outage_engine.invoke_llm(req_outage)
+            fake_outage_adapter = outage_engine.get_adapter(provider_id)
+            outage_wire_kwargs = fake_outage_adapter.call_history[-1]["kwargs"] if fake_outage_adapter.call_history else {}
+            outage_wire_clean = ("tools" not in outage_wire_kwargs) and ("tool_choice" not in outage_wire_kwargs)
+        else:
+            outage_engine = get_gateway_engine()
+            res_outage = invoke_llm(req_outage)
+            outage_wire_clean = True
+        _account(res_outage)
+        outage_proj_defs = (
+            list(outage_engine.last_tool_projection.definitions)
+            if outage_engine.last_tool_projection is not None
+            else []
+        )
+        outage_ok = (
+            res_outage.status == ResultStatus.SUCCEEDED
+            and bool(res_outage.output and res_outage.output.text)
+            and len(outage_proj_defs) == 0
+            and outage_wire_clean
+        )
+        def _root_err(r: Any, fallback_code: str) -> str:
+            last_att = r.attempts[-1] if r.attempts else None
+            return (
+                (last_att.error_code if last_att and last_att.error_code else None)
+                or (r.error.code if r.error else None)
+                or fallback_code
+            )
+
+        combined_ok = auto_ok and outage_ok
+        entry["capabilities"]["tool_auto_and_outage"] = {
+            "status": "passed" if combined_ok else "failed",
+            "auto_restored_tools": auto_names,
+            "auto_projected_tools": auto_projected,
+            "outage_projected_count": len(outage_proj_defs),
+            "outage_succeeded": res_outage.status == ResultStatus.SUCCEEDED,
+            "latency_ms": round(res_auto.timing.total_latency_ms + res_outage.timing.total_latency_ms, 2),
+            "tokens": res_auto.usage.total_tokens + res_outage.usage.total_tokens,
+            "cost_usd": round(res_auto.usage.cost_usd + res_outage.usage.cost_usd, 6),
+            "error": (
+                None
+                if combined_ok
+                else (
+                    _root_err(res_auto, "tool_auto_failed")
+                    if not auto_ok
+                    else _root_err(res_outage, "tool_outage_failed")
+                )
+            ),
+        }
+    else:
+        entry["capabilities"]["tool_auto_and_outage"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
+
+    # 12. Prompt-embedded JSON "available_tools" WP7 scoping (MetaRec generic gather shape)
+    if _cap_guard():
+        embed_catalog = ScopedToolCatalogV1(
+            catalog_id="probe-wp7-embed-v1",
+            health_snapshot_id="probe-snap-embed-v1",
+            tools=[
+                ToolSpecV1(
+                    name="tmdb.movie.search",
+                    description="Search movies by title or genre.",
+                    parameters={
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                ),
+                ToolSpecV1(
+                    name="admin.delete_all",
+                    description="Excluded admin tool.",
+                    parameters={"type": "object", "properties": {}},
+                ),
+            ],
+            excluded=["admin.delete_all"],
+        )
+        embedded_prompt = json.dumps(
+            {
+                "instruction": (
+                    "Output a JSON gather-action plan as plain JSON text (do not execute native tool calls). "
+                    "Set 'tool' to the exact string key from the available_tools object below that searches "
+                    'for sci-fi movies, and return ONLY JSON: {"tool": "<exact key from available_tools>", "query": "sci-fi"}'
+                ),
+                "available_tools": {
+                    "tmdb.movie.search": {"params": ["query"]},
+                    "admin.delete_all": {"params": []},
+                    "rogue.unlisted.tool": {"params": []},
+                },
+            }
+        )
+        embed_schema = {
+            "type": "object",
+            "required": ["tool"],
+            "properties": {"tool": {"type": "string"}},
+            "additionalProperties": True,
+        }
+        req_embed = build_probe_request(
+            provider_id, model_id,
+            prompt=embedded_prompt,
+            budget_usd=per_request_budget_usd,
+            max_output_tokens=max(max_tokens, 512),
+            deadline_ms=deadline_ms,
+            max_physical_attempts=2,
+            response_contract=ResponseContractV1(
+                kind=ResponseKind.JSON,
+                schema_id="probe.prompt_embedded_tools.v1",
+                json_schema=embed_schema,
+            ),
+            tools=embed_catalog,
+            tool_choice="none",
+        )
+        if dry_run:
+            embed_engine = _make_dry_run_engine(
+                provider_id,
+                ScriptedResponse(
+                    text='{"tool": "tmdb.movie.search", "query": "sci-fi"}',
+                    prompt_tokens=40,
+                    completion_tokens=14,
+                ),
+            )
+            res_embed = embed_engine.invoke_llm(req_embed)
+            fake_embed_adapter = embed_engine.get_adapter(provider_id)
+            if fake_embed_adapter.call_history:
+                sent_msg = fake_embed_adapter.call_history[-1]["kwargs"]["messages"][0]["content"]
+                sent_available = set(json.loads(sent_msg)["available_tools"].keys())
+                prompt_stripped_ok = sent_available == {"tmdb.movie.search"}
+            else:
+                prompt_stripped_ok = False
+        else:
+            embed_engine = get_gateway_engine()
+            res_embed = invoke_llm(req_embed)
+            prompt_stripped_ok = True
+        _account(res_embed)
+        summary_embed = _summarize_result(provider_id, model_id, res_embed)
+        chosen_tool = (
+            res_embed.output.json_payload.get("tool")
+            if (res_embed.output and isinstance(res_embed.output.json_payload, dict))
+            else None
+        )
+        embed_proj = (
+            [d.source_tool_name for d in embed_engine.last_tool_projection.definitions]
+            if embed_engine.last_tool_projection is not None
+            else []
+        )
+        embed_ok = (
+            res_embed.status == ResultStatus.SUCCEEDED
+            and chosen_tool == "tmdb.movie.search"
+            and embed_proj == ["tmdb.movie.search"]
+            and prompt_stripped_ok
+        )
+        entry["capabilities"]["prompt_embedded_tools"] = {
+            "status": "passed" if embed_ok else "failed",
+            "chosen_tool": chosen_tool,
+            "projected_source_tools": embed_proj,
+            "latency_ms": summary_embed["latency_ms"],
+            "tokens": summary_embed["total_tokens"],
+            "cost_usd": summary_embed["cost_usd"],
+            "error": summary_embed["root_error_code"] or (None if embed_ok else f"unexpected_embedded_tool:{chosen_tool}"),
+        }
+    else:
+        entry["capabilities"]["prompt_embedded_tools"] = {"status": "skipped", "reason": "cumulative_budget_cap_reached"}
+
     # 10. Capped latency smoke samples on baseline model (and cheap model if distinct)
     baseline_samples: List[float] = []
     baseline_errors: List[str] = []
@@ -1144,12 +1478,12 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
         f"- **Latency Smoke Runs per Model:** `{meta['latency_runs']}` *(capped smoke samples, not a production SLA benchmark)*",
         f"- **Per-Request / Cumulative Budget Cap:** `${meta['per_request_budget_usd']:.4f}` / `${meta['total_budget_usd']:.4f} USD`",
         f"- **Actual Cumulative Spend:** `${meta['actual_total_spend_usd']:.6f} USD` (Within cap: **{'YES' if meta['budget_invariant_passed'] else 'NO'}**)",
-        f"- **Live Providers Passed (Full 9-Check Matrix):** `{meta['live_providers_passed']}` / `2` required for final 2-provider sign-off",
+        f"- **Live Providers Passed (Full 12-Check Matrix):** `{meta['live_providers_passed']}` / `2` required for final 2-provider sign-off",
         "",
         "## Capability Matrix (Pass / Fail / Skipped)",
         "",
-        "| Provider | Mode | Baseline / Cheap Models | Sync (Usage) | Async (Usage) | Stream (Sync) | Stream (Async) | JSON Obj | Confirmation Contract | Tools (WP7 Dotted + Excl.) | Seed Rule | Cheap-First | Overall |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Provider | Mode | Baseline / Cheap Models | Sync (Usage) | Async (Usage) | Stream (Sync) | Stream (Async) | JSON Obj | Confirmation Contract | Tools (Forced) | Tools (Auto + Outage) | Prompt-Embedded Tools | Seed Rule | Cheap-First | Fail-Closed | Overall |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
     for p in report["providers"]:
@@ -1163,7 +1497,8 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
             f"| `{p['provider_id']}` | {p['mode']} | {models_col} | "
             f"{_badge('sync_text')} | {_badge('async_text')} | {_badge('streaming')} | "
             f"{_badge('async_streaming')} | {_badge('json_object')} | {_badge('confirmation_contract')} | "
-            f"{_badge('tools')} | {_badge('seed_parameter')} | {_badge('cheap_first_routing')} | **{p['overall_status'].upper()}** |"
+            f"{_badge('tools')} | {_badge('tool_auto_and_outage')} | {_badge('prompt_embedded_tools')} | "
+            f"{_badge('seed_parameter')} | {_badge('cheap_first_routing')} | {_badge('fail_closed_routing')} | **{p['overall_status'].upper()}** |"
         )
 
     # Cross-Provider Failover & Distinct Transport Adapter Verification
@@ -1266,7 +1601,7 @@ def render_capability_matrix_markdown(report: Dict[str, Any]) -> str:
 
 def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List[str]) -> int:
     print("=" * 84)
-    print("  WP5 LLM GATEWAY CAPABILITY & LATENCY MATRIX PROBE (9 CHECKS + FAILOVER + HTTPX)")
+    print("  WP5 LLM GATEWAY CAPABILITY & LATENCY MATRIX PROBE (12 CHECKS + FAILOVER + HTTPX)")
     print(f"  Mode: {'DRY-RUN (SIMULATION)' if args.dry_run else 'LIVE (CAPPED)'} | Latency Runs: {args.latency_runs}")
     print(f"  Caps: ${args.budget_usd:.4f}/req | ${args.total_budget_usd:.4f} cumulative | Deadline: {args.deadline_ms}ms")
     print("=" * 84)
@@ -1274,11 +1609,12 @@ def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List
     provider_entries: List[Dict[str, Any]] = []
     cumulative_spend = 0.0
 
+    effective_pacing = 0.0 if args.dry_run else (1.5 if args.pacing_seconds is None else max(0.0, float(args.pacing_seconds)))
     for p in providers_to_test:
         model = args.model or DEFAULT_PROBE_MODELS.get(p, "default")
         cheap_model = args.cheap_model or DEFAULT_CHEAP_MODELS.get(p)
         remaining = max(0.0, args.total_budget_usd - cumulative_spend)
-        print(f"\n[*] Probing provider '{p}' (baseline={model}, cheap={cheap_model})...")
+        print(f"\n[*] Probing provider '{p}' (baseline={model}, cheap={cheap_model})...", flush=True)
         entry = run_provider_capability_matrix(
             p,
             model,
@@ -1289,11 +1625,12 @@ def _run_capability_matrix_cli(args: argparse.Namespace, providers_to_test: List
             remaining_budget_usd=remaining,
             max_tokens=args.max_tokens,
             deadline_ms=args.deadline_ms,
+            pacing_seconds=effective_pacing,
         )
         cumulative_spend += entry["total_cost_usd"]
         provider_entries.append(entry)
         cap_str = ", ".join(f"{k}={v['status']}" for k, v in entry["capabilities"].items())
-        print(f"    -> overall={entry['overall_status'].upper()} | spend=${entry['total_cost_usd']:.6f} | {cap_str}")
+        print(f"    -> overall={entry['overall_status'].upper()} | spend=${entry['total_cost_usd']:.6f} | {cap_str}", flush=True)
 
     passing_entries = [p for p in provider_entries if p["overall_status"] == "passed"]
     cross_failover: Optional[Dict[str, Any]] = None
@@ -1404,6 +1741,7 @@ def main() -> int:
     parser.add_argument("--deadline-ms", type=int, default=15000, help="Per-request deadline in ms (default: 15000)")
     parser.add_argument("--capability-matrix", action="store_true", help="Run full capability + latency matrix across providers")
     parser.add_argument("--latency-runs", type=int, default=10, help="Number of latency probe iterations per model (default: 10)")
+    parser.add_argument("--pacing-seconds", type=float, default=None, help="Delay between live probe calls to avoid free-tier burst 429s (default: 1.5s live, 0.0s dry-run)")
     parser.add_argument("--output-json", type=str, default=None, help="Optional output JSON report path")
     parser.add_argument("--output-md", type=str, default=None, help="Optional output Markdown report path")
     args = parser.parse_args()
