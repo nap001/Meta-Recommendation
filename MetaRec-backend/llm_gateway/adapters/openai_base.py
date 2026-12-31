@@ -339,10 +339,14 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
             with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     resp.read()
-                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
+                    try:
+                        err_body: Any = resp.json()
+                    except Exception:
+                        err_body = resp.text
+                    raise self._handle_http_error(resp.status_code, err_body, headers=resp.headers)
                 for line in resp.iter_lines():
-                    if line.startswith("data: "):
-                        raw_data = line[len("data: ") :].strip()
+                    if line.startswith("data:"):
+                        raw_data = line[len("data:") :].strip()
                         if raw_data == "[DONE]":
                             break
                         try:
@@ -373,10 +377,14 @@ class OpenAIBaseAdapter(BaseLLMAdapter):
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     await resp.aread()
-                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
+                    try:
+                        err_body_async: Any = resp.json()
+                    except Exception:
+                        err_body_async = resp.text
+                    raise self._handle_http_error(resp.status_code, err_body_async, headers=resp.headers)
                 async for line in resp.aiter_lines():
-                    if line.startswith("data: "):
-                        raw_data = line[len("data: ") :].strip()
+                    if line.startswith("data:"):
+                        raw_data = line[len("data:") :].strip()
                         if raw_data == "[DONE]":
                             break
                         try:

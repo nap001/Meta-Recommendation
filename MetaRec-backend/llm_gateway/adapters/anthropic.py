@@ -97,20 +97,42 @@ class AnthropicAdapter(BaseLLMAdapter):
     def _format_anthropic_payload(
         self, request: LLMRequestV1, route: RouteV1, normalized_kwargs: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """Convert standard LLMRequestV1 / normalized kwargs into Anthropic Messages API wire format."""
+        """Convert projected normalized kwargs (and request fallback) into Anthropic Messages API wire format.
+
+        Consumes ``normalized_kwargs["messages"]``, ``normalized_kwargs["tools"]``, and
+        ``normalized_kwargs["tool_choice"]`` when present so WP7 dual-shape tool scoping,
+        dotted-name sanitization, forbidden-parameter rules, and validation repair prompts
+        are enforced identically to OpenAI-compatible adapters.
+        """
         system_parts: List[str] = []
         messages_wire: List[Dict[str, Any]] = []
+        has_normalized_messages = isinstance(normalized_kwargs.get("messages"), list)
 
-        # 1. Extract system / developer messages; format user and assistant turns
-        for msg in request.messages:
-            role_val = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
+        # 1. Extract system / developer messages; format user, assistant, and tool turns
+        source_messages: List[Dict[str, Any]]
+        if has_normalized_messages:
+            source_messages = [dict(m) for m in normalized_kwargs["messages"] if isinstance(m, dict)]
+        else:
+            source_messages = [
+                {
+                    "role": msg.role.value if hasattr(msg.role, "value") else str(msg.role),
+                    "content": msg.content,
+                    **({"name": msg.name} if msg.name else {}),
+                }
+                for msg in request.messages
+            ]
+
+        for msg in source_messages:
+            role_raw = msg.get("role", "")
+            role_val = role_raw.value if hasattr(role_raw, "value") else str(role_raw)
+            content = msg.get("content", "")
             if role_val in ("system", "developer"):
-                if msg.content:
-                    system_parts.append(msg.content)
+                if content:
+                    system_parts.append(str(content))
             elif role_val == "assistant":
-                messages_wire.append({"role": "assistant", "content": msg.content})
+                messages_wire.append({"role": "assistant", "content": content})
             elif role_val == "user":
-                messages_wire.append({"role": "user", "content": msg.content})
+                messages_wire.append({"role": "user", "content": content})
             elif role_val == "tool":
                 messages_wire.append(
                     {
@@ -118,8 +140,8 @@ class AnthropicAdapter(BaseLLMAdapter):
                         "content": [
                             {
                                 "type": "tool_result",
-                                "tool_use_id": msg.name or "tool_call_0",
-                                "content": msg.content,
+                                "tool_use_id": msg.get("tool_call_id") or msg.get("name") or "tool_call_0",
+                                "content": content,
                             }
                         ],
                     }
@@ -171,36 +193,73 @@ class AnthropicAdapter(BaseLLMAdapter):
         if "temperature" in normalized_kwargs and normalized_kwargs["temperature"] is not None:
             payload["temperature"] = float(normalized_kwargs["temperature"])
 
-        stop = normalized_kwargs.get("stop") or request.generation.stop
+        # Respect compatibility/forbidden-parameter stripping when called with full normalized kwargs.
+        stop = normalized_kwargs.get("stop") if has_normalized_messages else (
+            normalized_kwargs.get("stop") or request.generation.stop
+        )
         if stop:
             payload["stop_sequences"] = stop if isinstance(stop, list) else [stop]
 
-        # 4. Map tools to Anthropic format: (name, description, input_schema)
-        if request.tools and request.tools.tools:
-            anthropic_tools = []
-            for t in request.tools.tools:
+        # 4. Map WP7-projected, sanitized tools to Anthropic format: (name, description, input_schema)
+        anthropic_tools: List[Dict[str, Any]] = []
+        raw_tool_choice: Any = None
+
+        if has_normalized_messages or "tools" in normalized_kwargs:
+            projected_tools = normalized_kwargs.get("tools") or []
+            for tool_def in projected_tools:
+                if not isinstance(tool_def, dict):
+                    continue
+                fn = tool_def.get("function") if isinstance(tool_def.get("function"), dict) else tool_def
+                t_name = fn.get("name")
+                if not t_name:
+                    continue
                 anthropic_tools.append(
                     {
-                        "name": t.name,
-                        "description": t.description or "",
-                        "input_schema": t.parameters or {"type": "object", "properties": {}},
+                        "name": t_name,
+                        "description": fn.get("description") or "",
+                        "input_schema": fn.get("parameters") or fn.get("input_schema") or {"type": "object", "properties": {}},
                     }
                 )
+            raw_tool_choice = normalized_kwargs.get("tool_choice")
+        elif request.tools and request.tools.tools:
+            # Direct unit-call fallback: still enforce WP7 exclusions and dotted-name sanitization.
+            from llm_gateway.engine.projection import build_tool_projection
+
+            projection, _ = build_tool_projection(request, route)
+            if projection and projection.definitions:
+                reverse_map = {d.source_tool_name: d.llm_tool_name for d in projection.definitions}
+                for d in projection.definitions:
+                    anthropic_tools.append(
+                        {
+                            "name": d.llm_tool_name,
+                            "description": d.description or "",
+                            "input_schema": d.parameters or {"type": "object", "properties": {}},
+                        }
+                    )
+                if isinstance(request.tool_choice, str) and request.tool_choice not in ("auto", "any", "required", "none"):
+                    raw_tool_choice = reverse_map.get(request.tool_choice, request.tool_choice)
+                else:
+                    raw_tool_choice = request.tool_choice
+
+        if anthropic_tools:
             payload["tools"] = anthropic_tools
 
-            # Tool choice mapping
-            if request.tool_choice:
-                if request.tool_choice == "auto":
+            # Tool choice mapping (only emitted when tools are non-empty)
+            if raw_tool_choice:
+                if raw_tool_choice == "auto":
                     payload["tool_choice"] = {"type": "auto"}
-                elif request.tool_choice == "any":
+                elif raw_tool_choice in ("any", "required"):
                     payload["tool_choice"] = {"type": "any"}
-                elif isinstance(request.tool_choice, str) and request.tool_choice not in ("none", "auto"):
-                    payload["tool_choice"] = {"type": "tool", "name": request.tool_choice}
-                elif isinstance(request.tool_choice, dict):
+                elif raw_tool_choice == "none":
+                    payload["tool_choice"] = {"type": "none"}
+                elif isinstance(raw_tool_choice, str):
+                    payload["tool_choice"] = {"type": "tool", "name": raw_tool_choice}
+                elif isinstance(raw_tool_choice, dict):
                     fn_name = (
-                        request.tool_choice.get("function", {}).get("name")
-                        or request.tool_choice.get("name")
-                    )
+                        raw_tool_choice.get("function", {}).get("name")
+                        if isinstance(raw_tool_choice.get("function"), dict)
+                        else None
+                    ) or raw_tool_choice.get("name")
                     if fn_name:
                         payload["tool_choice"] = {"type": "tool", "name": fn_name}
 
@@ -358,10 +417,14 @@ class AnthropicAdapter(BaseLLMAdapter):
             with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     resp.read()
-                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
+                    try:
+                        err_body: Any = resp.json()
+                    except Exception:
+                        err_body = resp.text
+                    raise self._handle_http_error(resp.status_code, err_body, headers=resp.headers)
                 for line in resp.iter_lines():
-                    if line.startswith("data: "):
-                        raw_data = line[len("data: ") :].strip()
+                    if line.startswith("data:"):
+                        raw_data = line[len("data:") :].strip()
                         try:
                             event = json.loads(raw_data)
                             if event.get("type") == "content_block_delta":
@@ -389,10 +452,14 @@ class AnthropicAdapter(BaseLLMAdapter):
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code != HTTP_STATUS_OK:
                     await resp.aread()
-                    raise self._handle_http_error(resp.status_code, resp.text, headers=resp.headers)
+                    try:
+                        err_body_async: Any = resp.json()
+                    except Exception:
+                        err_body_async = resp.text
+                    raise self._handle_http_error(resp.status_code, err_body_async, headers=resp.headers)
                 async for line in resp.aiter_lines():
-                    if line.startswith("data: "):
-                        raw_data = line[len("data: ") :].strip()
+                    if line.startswith("data:"):
+                        raw_data = line[len("data:") :].strip()
                         try:
                             event = json.loads(raw_data)
                             if event.get("type") == "content_block_delta":

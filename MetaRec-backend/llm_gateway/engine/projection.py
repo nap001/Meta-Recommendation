@@ -8,7 +8,7 @@ import re
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
-from llm_gateway.constants import DEFAULT_TOOL_NAME_PATTERN
+from llm_gateway.constants import DEFAULT_TOOL_NAME_PATTERN, ProviderId
 from llm_gateway.contracts import (
     LLMRequestV1,
     LLMToolDefinitionV1,
@@ -257,8 +257,14 @@ def normalize_request_kwargs(
         if provider_cap and provider_cap.features.supports_json_object:
             kwargs["response_format"] = {"type": "json_object"}
 
-    # Native tools wire argument
-    if projection is not None:
+    # Native tools wire argument (omitted for pure prompt-embedded JSON mode where
+    # ResponseKind.JSON + tool_choice="none" requests JSON text rather than native
+    # function calls, while preserving LLMToolProjectionV1 and prompt-embedded scoping).
+    suppress_native_tools = (
+        request.response_contract.kind == ResponseKind.JSON
+        and request.tool_choice == "none"
+    )
+    if projection is not None and not suppress_native_tools:
         # An outage fixture can exclude every tool. Providers reject `tools: []` and a
         # `tool_choice` with no tools, so send neither in that case.
         if projection.definitions and (provider_cap is None or provider_cap.features.supports_tools):
@@ -293,5 +299,21 @@ def normalize_request_kwargs(
                     "type": "function",
                     "function": {"name": wire_choice_name},
                 }
+
+    # OpenAI / Azure OpenAI reasoning-default models reject Chat Completions function
+    # tools unless reasoning_effort="none" is set; extra_body works on both openai SDK 1.12
+    # and direct-httpx OpenAIBaseAdapter.
+    if (
+        "tools" in kwargs
+        and is_reasoning
+        and route.provider_id in (
+            ProviderId.OPENAI.value,
+            ProviderId.OPENAI_BASE.value,
+            ProviderId.AZURE_OPENAI.value,
+        )
+    ):
+        extra_body = kwargs.setdefault("extra_body", {})
+        if isinstance(extra_body, dict) and "reasoning_effort" not in extra_body:
+            extra_body["reasoning_effort"] = "none"
 
     return kwargs, sanitized_mapping, projection
